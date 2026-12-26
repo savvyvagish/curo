@@ -59,7 +59,7 @@ final class GuidanceSession {
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
-            Log.guidance.info("State → \(String(describing: self.state).prefix(20), privacy: .public)")
+            Log.guidance.info("Guidance state changed")
             onStateChange?(state)
         }
     }

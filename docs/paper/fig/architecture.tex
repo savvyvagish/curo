@@ -1,0 +1,129 @@
+% Fig. 1 — Curo's layering and the boundaries at which screen access is gated.
+% Standalone: curo.tex picks up the resulting architecture.pdf automatically.
+%
+% Build:  tectonic -X compile architecture.tex
+%
+% Designed narrow (~2.7in) on purpose: \includegraphics[width=\linewidth] then
+% scales it UP into the 3.5in IEEE column, so the type lands near 9pt rather
+% than being shrunk below legibility. The legend lives in the caption, not here.
+%
+% Grayscale-safe: greys and line style carry every distinction, so nothing is
+% lost if the proceedings print black and white.
+
+\documentclass[border=1pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\scriptsize,
+  >={Stealth[length=3.6pt,width=2.8pt]},
+  box/.style    = {draw,rounded corners=1pt,align=center,inner sep=1.8pt,
+                   minimum height=4.6mm,fill=white},
+  wide/.style   = {box,text width=55mm},
+  third/.style  = {box,text width=17.5mm},
+  half/.style   = {box,text width=26mm},
+  sub/.style    = {draw,rounded corners=1pt,align=center,inner sep=1.2pt,
+                   font=\tiny,fill=black!5,minimum height=3.8mm},
+  screen/.style = {draw,dashed,rounded corners=1pt,align=center,inner sep=2pt,
+                   text width=55mm,fill=black!4},
+  band/.style   = {draw=black!30,rounded corners=1.5pt,inner sep=2.6pt,
+                   fill=black!2},
+  tag/.style    = {font=\tiny\itshape,text=black!55,inner sep=0.6pt},
+  note/.style   = {font=\tiny\itshape,text=black!55,align=center,inner sep=1pt},
+  flow/.style   = {->,semithick,black!75},
+  gate/.style   = {circle,draw,fill=black!85,text=white,font=\tiny\bfseries,
+                   inner sep=0.5pt,minimum size=2.9mm},
+]
+
+% ---------------------------------------------------------------- the screen
+\node[screen] (screen) {The user's screen \textemdash{} any application};
+
+% ------------------------------------------------------------- system layer
+\node[third,below=7mm of screen.south west,anchor=north west] (ax)   {Accessibility\\Provider};
+\node[third,below=7mm of screen.south,anchor=north]           (live) {LiveScreen\\Observer};
+\node[third,below=7mm of screen.south east,anchor=north east] (cap)  {ScreenCapture\\Service};
+
+\node[note,below=0.7mm of ax.south,text width=17mm]   (axl)   {bounded AX tree\\160 nodes, depth 12};
+\node[note,below=0.7mm of live.south,text width=17mm] (livel) {64$\times$40 luma grid\\5\,fps, never sent};
+\node[note,below=0.7mm of cap.south,text width=17mm]  (capl)  {PNG, native res.\\vision fallback};
+
+\begin{scope}[on background layer]
+  \node[band,fit=(ax)(live)(cap)(axl)(livel)(capl)] (sysband) {};
+\end{scope}
+
+% --------------------------------------------------------- perception layer
+\node[wide,below=6mm of sysband.south,anchor=north] (engine) {\textbf{PerceptionEngine}};
+\node[sub,below=1mm of engine.south west,anchor=north west,text width=16.5mm] (cs)  {ComputerState};
+\node[sub,below=1mm of engine.south,anchor=north,text width=16.5mm]           (det) {StateChange\\Detector};
+\node[sub,below=1mm of engine.south east,anchor=north east,text width=16.5mm] (pc)  {GuidancePlan\\Cache};
+
+\begin{scope}[on background layer]
+  \node[band,fit=(engine)(cs)(det)(pc)] (perband) {};
+\end{scope}
+
+% ---------------------------------------------------------- reasoning layer
+\node[wide,below=6mm of perband.south,anchor=north] (client) {\texttt{AIClient} protocol};
+\node[sub,below=1mm of client.south west,anchor=north west,text width=25.5mm] (oai)
+  {\textbf{OpenAIClient}\\selected};
+\node[sub,below=1mm of client.south east,anchor=north east,text width=25.5mm,
+      draw=black!40,dashed,fill=white] (gem) {GeminiClient\\compiled, not selected};
+
+\begin{scope}[on background layer]
+  \node[band,fit=(client)(oai)(gem)] (reaband) {};
+\end{scope}
+
+% ------------------------------------------------------- presentation layer
+\node[half,below=6mm of reaband.south west,anchor=north west] (coord)   {TaskCoordinator};
+\node[half,below=6mm of reaband.south east,anchor=north east] (overlay) {GuidancePresentation\\$\rightarrow$ overlay};
+
+\begin{scope}[on background layer]
+  \node[band,fit=(coord)(overlay)] (preband) {};
+\end{scope}
+
+% ------------------------------------------------- layer tags, in the gaps
+\node[tag,anchor=south west] at ($(sysband.north west)+(0.6mm,0.4mm)$) {system};
+\node[tag,anchor=south west] at ($(perband.north west)+(0.6mm,0.4mm)$) {perception};
+\node[tag,anchor=south west] at ($(reaband.north west)+(0.6mm,0.4mm)$) {reasoning};
+\node[tag,anchor=south west] at ($(preband.north west)+(0.6mm,0.4mm)$) {presentation};
+
+% ------------------------------------------------------------------- flows
+\draw[flow] (screen.south -| ax)   -- (ax.north);
+\draw[flow] (screen.south -| live) -- (live.north);
+\draw[flow] (screen.south -| cap)  -- (cap.north);
+
+\draw[flow] (sysband.south) -- node[note,right=0.6mm,pos=0.5]{observations} (perband.north);
+\draw[flow] (perband.south) -- node[note,right=0.6mm,pos=0.5]{UI text, or one image} (reaband.north);
+\draw[flow] (reaband.south) -- node[note,right=0.6mm,pos=0.5]{\texttt{SemanticPlan}} (preband.north);
+\draw[flow] (coord.east) -- (overlay.west);
+
+% ------------------- the capture gate: one boundary, crossing all three reads
+\coordinate (gl) at ($(ax.north)+(-9mm,3.5mm)$);
+\coordinate (gr) at ($(cap.north)+(9mm,3.5mm)$);
+\draw[densely dashed,black!55] (gl) -- (gr);
+\node[gate] (g1) at ($(gl)!0.5!(gr)$) {G};
+
+% ------------------------------------------- outbound transmission, + gate
+\coordinate (netout) at ($(reaband.east)+(7mm,0)$);
+\draw[flow] (reaband.east) -- (netout);
+\node[gate] (g2) at ($(reaband.east)!0.45!(netout)$) {G};
+\node[note,anchor=north east,align=right] at ($(reaband.south east)+(9mm,-0.8mm)$)
+  {\texttt{api.openai.com}};
+
+% ------------------------------------------- the absence that is the point
+\coordinate (lx) at ($(preband.west)+(-6mm,0)$);
+\coordinate (ux) at ($(screen.west)+(-6mm,0)$);
+\draw[very thick,black!28,densely dashed,rounded corners=2pt]
+  (preband.west) -- (lx) -- (ux) -- (screen.west);
+\coordinate (mid) at ($(lx)!0.5!(ux)$);
+% barred, not arrowed: this path does not exist
+\draw[very thick,black!65] ($(mid)+(-1.9mm,-1.9mm)$) -- ($(mid)+(1.9mm,1.9mm)$);
+\draw[very thick,black!65] ($(mid)+(-1.9mm,1.9mm)$)  -- ($(mid)+(1.9mm,-1.9mm)$);
+\node[rotate=90,font=\tiny\bfseries,text=black!65,anchor=south]
+  at ($(mid)+(-2.6mm,0)$) {no actuation path};
+
+\end{tikzpicture}
+\end{document}

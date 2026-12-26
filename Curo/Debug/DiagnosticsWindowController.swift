@@ -25,7 +25,15 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
     /// closed for an hour should not still have the user's screen in memory —
     /// the tool is developer-only, but the pixels are the user's either way.
     func windowWillClose(_ notification: Notification) {
-        model.releaseCapture()
+        clearSensitiveData()
+    }
+
+    func clearSensitiveData() {
+        model.clearSensitiveData()
+        // Drop SwiftUI's local goal fields and preview values as well.
+        window?.contentView = nil
+        window?.orderOut(nil)
+        window = nil
     }
 
     func show() {

@@ -103,7 +103,7 @@ final class AppState {
 
         // The goal is the user's own words: kept private in the log, with only
         // its length public so the flow can be verified without exposing content.
-        Log.state.info("Submitted goal of \(request.count, privacy: .public) characters: \(request, privacy: .private)")
+        Log.state.info("Submitted goal of \(request.count, privacy: .public) characters")
 
         onSubmitGoal?(request)
     }

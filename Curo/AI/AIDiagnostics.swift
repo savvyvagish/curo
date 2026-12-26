@@ -61,7 +61,7 @@ struct AIUsage: Equatable, Sendable {
 /// that has nothing to do with analysing a screen. Consumers that want the
 /// detail conditionally cast for it, and work fine without it.
 protocol AIDiagnosticsProviding {
-    /// The last structured JSON the provider returned.
+    /// The last structured JSON, with screen text redacted.
     ///
     /// Describes the user's screen, so it is debug-only and must never be
     /// logged or persisted.
@@ -70,3 +70,33 @@ protocol AIDiagnosticsProviding {
     /// Token usage from the last request, when the provider reports it.
     var lastUsage: AIUsage? { get }
 }
+
+#if DEBUG
+/// Retain useful schema/geometry diagnostics without retaining screen prose.
+/// Unknown keys and arbitrary enum values are excluded as well as known text.
+enum ResponseDiagnostics {
+    static func redacted(_ json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let fields: Set<String> = ["task_state", "previous_outcome", "screen_summary", "goal_interpretation",
+            "next_step", "confidence", "message", "instruction", "interaction", "target", "end_target",
+            "expected_effect", "label", "semantic_description", "x", "y", "width", "height", "box_2d"]
+        let enums: [String: Set<String>] = [
+            "task_state": ["needs_action", "completed", "blocked", "uncertain"],
+            "previous_outcome": ["as_expected", "unexpected"],
+            "interaction": ["click", "drag", "type", "select", "inspect"],
+        ]
+        func clean(_ value: Any, key: String) -> Any {
+            if let text = value as? String { return enums[key]?.contains(text) == true ? text : "[redacted]" }
+            if let dictionary = value as? [String: Any] {
+                return Dictionary(uniqueKeysWithValues: dictionary.filter { fields.contains($0.key) }.map { ($0.key, clean($0.value, key: $0.key)) })
+            }
+            if let array = value as? [Any] { return array.map { clean($0, key: key) } }
+            return value
+        }
+        guard let result = try? JSONSerialization.data(withJSONObject: clean(object, key: ""), options: [.sortedKeys]) else { return nil }
+        return String(decoding: result, as: UTF8.self)
+    }
+}
+#endif

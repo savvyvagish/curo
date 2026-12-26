@@ -53,13 +53,10 @@ struct CuroChatView: View {
                     .padding(.horizontal, CuroTheme.Command.horizontalPadding)
                     .padding(.vertical, CuroTheme.Spacing.medium)
                     .frame(width: CuroTheme.Command.width, alignment: .leading)
-                    .background(CommandBackdrop(cornerRadius: CuroTheme.Radius.large))
-                    .clipShape(RoundedRectangle(cornerRadius: CuroTheme.Radius.large,
+                    .background(CommandBackdrop(cornerRadius: CuroTheme.Radius.surface))
+                    .clipShape(RoundedRectangle(cornerRadius: CuroTheme.Radius.surface,
                                                 style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: CuroTheme.Radius.large,
-                                              style: .continuous)
-                        .strokeBorder(CuroTheme.Palette.edge, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.18), radius: 16, y: 5)
+                    .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
                     .transition(.opacity)
             }
         }
@@ -111,8 +108,8 @@ struct CuroChatView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.16).delay(0.14),
                                value: showsInput)
             } else if isThinking {
-                Text(verbatim: "Reading your screen")
-                    .font(CuroTheme.Typography.body)
+                Text(verbatim: "Reading your screen…")
+                    .font(CuroTheme.Typography.body.weight(.medium))
                     .foregroundStyle(CuroTheme.Palette.placeholderText)
                     .fixedSize()
                     .transition(.opacity)
@@ -122,10 +119,11 @@ struct CuroChatView: View {
         .frame(height: CuroTheme.Command.height)
         .frame(width: showsInput ? CuroTheme.Command.width : nil)
         .fixedSize(horizontal: !showsInput, vertical: false)
+        // Glass draws its own lit edge; a stroked border on top of it is the
+        // pre-Tahoe look this replaced.
         .background(CommandBackdrop())
         .clipShape(capsule)
-        .overlay(capsule.strokeBorder(CuroTheme.Palette.edge, lineWidth: 1))
-        .shadow(color: .black.opacity(0.22), radius: 16, y: 5)
+        .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
     }
 
     /// The text is present only once the surface has room for it.

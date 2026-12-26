@@ -44,10 +44,10 @@ final class InteractionMetrics: @unchecked Sendable {
     }
 
     /// Interactions a provider sent that Curo did not recognise, kept so schema
-    /// drift shows up as a visible value rather than a silent fallback.
+    /// drift shows up as a count. Arbitrary model text may contain screen data.
     func recordUnrecognised(_ rawValue: String) {
         lock.lock(); defer { lock.unlock() }
-        _unrecognised[rawValue, default: 0] += 1
+        _unrecognised["[redacted]", default: 0] += 1
     }
 
     func reset() {

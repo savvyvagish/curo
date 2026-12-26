@@ -82,23 +82,27 @@ struct GuidancePresentation: Equatable {
         mapper: CoordinateMapper,
         cursorGlobalPoint: CGPoint?
     ) -> GuidancePresentation? {
-        guard let step = analysis.nextStep, let target = step.target else { return nil }
+        make(analysis: analysis, display: capture.display, cursorGlobalPoint: cursorGlobalPoint)
+    }
 
-        let display = capture.display
+    /// AX plans carry display geometry without requiring a screenshot.
+    static func make(analysis: ScreenAnalysis, display: DisplayInfo,
+                     cursorGlobalPoint: CGPoint?) -> GuidancePresentation? {
+        guard let step = analysis.nextStep, let target = step.target else { return nil }
 
         // ONE conversion, used for every anchor. A drag's destination travels
         // the identical path as its start — same mapper, same Retina handling,
         // same display origin — so there is no second coordinate system to get
         // out of step.
         let (targetFrame, targetGlobalFrame) = frames(
-            for: target, capture: capture, mapper: mapper
+            for: target, display: display
         )
 
         // The destination, when this is a drag and the model supplied one.
         var endFrame: CGRect?
         var endGlobalFrame: CGRect?
         if step.interaction == .drag, let endTarget = step.endTarget {
-            let (local, global) = frames(for: endTarget, capture: capture, mapper: mapper)
+            let (local, global) = frames(for: endTarget, display: display)
             if isUsable(local, on: display), isUsable(targetFrame, on: display) {
                 endFrame = local
                 endGlobalFrame = global
@@ -148,31 +152,10 @@ struct GuidancePresentation: Equatable {
     /// to agree. Everything it uses comes from the Phase 1 mapper.
     private static func frames(
         for target: ScreenTarget,
-        capture: CapturedScreen,
-        mapper: CoordinateMapper
+        display: DisplayInfo
     ) -> (local: CGRect, global: CGRect) {
-        let imageFrame = target.imagePixelFrame(in: capture.pixelSize)
-        let bottomRightPixel = CGPoint(x: imageFrame.maxX, y: imageFrame.maxY)
-
-        let localTopLeft = mapper.displayLocalPoint(fromImagePixel: imageFrame.origin)
-        let localBottomRight = mapper.displayLocalPoint(fromImagePixel: bottomRightPixel)
-        let local = CGRect(
-            x: localTopLeft.x,
-            y: localTopLeft.y,
-            width: localBottomRight.x - localTopLeft.x,
-            height: localBottomRight.y - localTopLeft.y
-        )
-
-        let globalTopLeft = mapper.globalPoint(fromImagePixel: imageFrame.origin)
-        let globalBottomRight = mapper.globalPoint(fromImagePixel: bottomRightPixel)
-        let global = CGRect(
-            x: globalTopLeft.x,
-            y: globalTopLeft.y,
-            width: globalBottomRight.x - globalTopLeft.x,
-            height: globalBottomRight.y - globalTopLeft.y
-        )
-
-        return (local, global)
+        let local = target.imagePixelFrame(in: display.bounds.size)
+        return (local, local.offsetBy(dx: display.bounds.minX, dy: display.bounds.minY))
     }
 
     /// Whether a display-local frame is something Curo is willing to draw at.

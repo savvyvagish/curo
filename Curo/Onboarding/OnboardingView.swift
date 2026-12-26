@@ -42,6 +42,7 @@ struct OnboardingView: View {
             Button("Get Started") { model.advance() }
                 .keyboardShortcut(.defaultAction)
                 .controlSize(.large)
+                        .buttonStyle(.glassProminent)
         }
     }
 
@@ -70,13 +71,16 @@ struct OnboardingView: View {
                 Button("Continue") { model.advance() }
                     .keyboardShortcut(.defaultAction)
                     .controlSize(.large)
+                        .buttonStyle(.glassProminent)
             } else {
                 VStack(spacing: CuroTheme.Spacing.small) {
                     Button("Allow Screen Access") { model.requestScreenAccess() }
                         .keyboardShortcut(.defaultAction)
                         .controlSize(.large)
+                        .buttonStyle(.glassProminent)
                     if model.permissionNeedsSystemSettings {
                         Button("Open System Settings") { model.openSystemSettings() }
+                            .buttonStyle(.glass)
                         Text("Turn Curo on under Screen & System Audio Recording, then come back.")
                             .font(.caption).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -114,11 +118,12 @@ struct OnboardingView: View {
             HStack(spacing: CuroTheme.Spacing.small) {
                 if model.hasKey {
                     Button("Continue") { model.advance() }
-                        .keyboardShortcut(.defaultAction).controlSize(.large)
+                        .keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.glassProminent)
                 } else {
                     Button("Save Key") { model.saveKey() }
                         .keyboardShortcut(.defaultAction)
                         .controlSize(.large)
+                        .buttonStyle(.glassProminent)
                         .disabled(model.keyEntry.isEmpty)
                     Button("Skip for now") { model.advance() }.buttonStyle(.link)
                 }
@@ -144,11 +149,12 @@ struct OnboardingView: View {
             Button("Done") { model.finish() }
                 .keyboardShortcut(.defaultAction)
                 .controlSize(.large)
+                        .buttonStyle(.glassProminent)
         }
     }
 
     private var mark: some View {
-        Image(nsImage: NSImage(named: "CuroMark") ?? NSImage())
+        Image("CuroMark")
             .resizable().scaledToFit().frame(width: 64, height: 64)
             .accessibilityHidden(true)
     }

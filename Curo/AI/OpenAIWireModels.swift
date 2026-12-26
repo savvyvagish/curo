@@ -14,6 +14,8 @@ enum OpenAIWire {
 
     struct Request: Encodable {
         let model: String
+        /// Disable retrievable response storage; not a zero-retention guarantee.
+        let store = false
         /// The Responses API's name for the system prompt.
         let instructions: String
         let input: [Message]
@@ -37,7 +39,7 @@ enum OpenAIWire {
         let promptCacheKey: String
 
         enum CodingKeys: String, CodingKey {
-            case model, instructions, input, text, reasoning
+            case model, store, instructions, input, text, reasoning
             case promptCacheKey = "prompt_cache_key"
         }
 

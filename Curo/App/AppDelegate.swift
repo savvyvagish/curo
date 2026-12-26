@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// implementation is untouched and still fully selectable — switch this
     /// back, or pick it in Screen Diagnostics… → Provider, once a Gemini key is
     /// added.
-    private let providerStore = AIProviderStore(provider: .openAI)
+    private lazy var providerStore = AIProviderStore(provider: .openAI, pause: pause)
 
     /// Visual guidance. The session holds what is on screen; the coordinator
     /// runs the closed loop; the controller owns the click-through window.
@@ -93,6 +93,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state.closeChat()
             }
         )
+        // Clicking away closes the bar but keeps the task: during a 20-second
+        // analysis the user naturally looks at, or clicks into, the app they
+        // asked about. Only Escape abandons the task.
+        overlay.onResignKey = { [state] in
+            state.closeChat()
+        }
         overlayController = overlay
 
         state.onModeChange = { [weak overlay] mode in
@@ -121,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Ends the task outright: pending requests are cancelled, click
                 // observation stops, and a late response cannot resurrect it.
                 taskCoordinator.cancel()
+                state.closeChat()
             } else {
                 state.toggleChat()
             }
@@ -142,8 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // A finished task closes its own loop before withdrawing.
-        taskCoordinator.onCompleted = { [guidanceSession] in
-            guidanceSession.complete()
+        taskCoordinator.onCompleted = { [state, guidanceSession] in
+            Self.completeTask(state: state, guidanceSession: guidanceSession)
         }
 
         // A task that could not continue says so, rather than the guidance
@@ -158,14 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // the same goal rather than asking for a new one.
                 state.present(.forBlocked(reason, canResume: taskCoordinator.canResume))
                 overlayController?.resizeToFitContent()
-            case .failed(let message):
-                state.present(CuroNotice(
-                    message: "That didn't work. Let's try again.",
-                    suggestion: taskCoordinator.canResume
-                        ? "Curo still has your task — it just needs another look at the screen."
-                        : message,
-                    action: .retry,
-                    resumesTask: taskCoordinator.canResume))
+            case .failed(let error):
+                Self.presentTaskFailure(error, state: state, canResume: taskCoordinator.canResume)
                 overlayController?.resizeToFitContent()
             case .idle, .analysing(isFirst: true), .guiding, .completed:
                 break
@@ -240,7 +241,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Pausing must stop work already running, not merely refuse new work.
         pause.onChange = { [weak self] paused in
             guard let self else { return }
-            if paused { taskCoordinator.suspend(reason: "the user paused Curo") }
+            if paused {
+                taskCoordinator.suspend(reason: "the user paused Curo")
+                guidanceSession.dismiss()
+                state.closeChat()
+                #if DEBUG
+                diagnosticsWindow.clearSensitiveData()
+                #endif
+            }
             statusItemController?.setPaused(paused)
         }
 
@@ -251,8 +259,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             switch event {
             case .screenUnavailable(let reason):
+                pause.setScreenAvailable(false)
                 taskCoordinator.suspend(reason: reason)
+                guidanceSession.dismiss()
+                state.closeChat()
+                #if DEBUG
+                diagnosticsWindow.clearSensitiveData()
+                #endif
             case .screenNeedsRevalidation(let reason):
+                pause.setScreenAvailable(true)
                 taskCoordinator.revalidate(reason: reason)
             case .displayGeometryChanged:
                 // Suspend first: every stored coordinate was computed against a
@@ -271,6 +286,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showOnboardingIfFirstRun(shortcut: shortcut)
 
         Log.app.info("Curo launched")
+    }
+
+    /// Completion also closes the initial thinking panel when the first screen
+    /// already satisfies the goal. Later turns retain the existing Done dwell.
+    static func completeTask(state: AppState, guidanceSession: GuidanceSession) -> Bool {
+        state.closeChat()
+        return guidanceSession.complete()
+    }
+
+    /// Keep the typed recovery action intact through the composition root.
+    static func presentTaskFailure(_ error: AIError, state: AppState, canResume: Bool) {
+        guard error != .cancelled else { return }
+        state.present(.forFailure(error, canResume: canResume))
     }
 
     /// Carries out the button on a notice.

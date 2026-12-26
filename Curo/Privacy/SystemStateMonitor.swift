@@ -37,6 +37,38 @@ final class SystemStateMonitor {
     /// Called on the main actor for each event.
     var onEvent: ((Event) -> Void)?
 
+    enum UnavailableReason: Hashable { case lock, systemSleep, displaySleep, session }
+    private(set) var unavailableReasons: Set<UnavailableReason> = []
+
+    /// A wake event must not clear a still-locked or inactive session.
+    func updateAvailability(_ cause: UnavailableReason, unavailable: Bool, reason: String) {
+        if unavailable { unavailableReasons.insert(cause) }
+        else { unavailableReasons.remove(cause) }
+        if unavailable {
+            onEvent?(.screenUnavailable(reason: reason))
+        } else if unavailableReasons.isEmpty {
+            onEvent?(.screenNeedsRevalidation(reason: reason))
+        }
+    }
+
+    private func receive(_ event: Event, name: Notification.Name) {
+        let cause: UnavailableReason?
+        switch name {
+        case Self.screenLocked, Self.screenUnlocked: cause = .lock
+        case NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification: cause = .systemSleep
+        case NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification: cause = .displaySleep
+        case NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification: cause = .session
+        default: cause = nil
+        }
+        if let cause {
+            switch event {
+            case .screenUnavailable(let reason): updateAvailability(cause, unavailable: true, reason: reason)
+            case .screenNeedsRevalidation(let reason): updateAvailability(cause, unavailable: false, reason: reason)
+            case .displayGeometryChanged: break
+            }
+        } else { onEvent?(event) }
+    }
+
     private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
     private var distributedTokens: [NSObjectProtocol] = []
 
@@ -52,6 +84,19 @@ final class SystemStateMonitor {
 
     func start() {
         guard tokens.isEmpty, distributedTokens.isEmpty else { return }
+
+        // Seed session availability before accepting requests. The lock key, like
+        // the distributed lock notifications, is undocumented and best-effort.
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+            if session[kCGSessionOnConsoleKey as String] as? Bool != true {
+                updateAvailability(.session, unavailable: true, reason: "the session is inactive")
+            }
+            if session["CGSSessionScreenIsLocked"] as? Bool == true {
+                updateAvailability(.lock, unavailable: true, reason: "the screen is locked")
+            }
+        } else {
+            updateAvailability(.session, unavailable: true, reason: "the session is unavailable")
+        }
 
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification,
@@ -104,7 +149,7 @@ final class SystemStateMonitor {
             // Notifications are delivered on the main queue by request above, but
             // are typed as nonisolated; asserting keeps the handler in the same
             // turn of the run loop as the state it is about to change.
-            MainActor.assumeIsolated { self?.onEvent?(event) }
+            MainActor.assumeIsolated { self?.receive(event, name: name) }
         }
         tokens.append((centre, token))
     }
@@ -113,7 +158,7 @@ final class SystemStateMonitor {
         let token = DistributedNotificationCenter.default().addObserver(
             forName: name, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onEvent?(event) }
+            MainActor.assumeIsolated { self?.receive(event, name: name) }
         }
         distributedTokens.append(token)
     }

@@ -26,13 +26,13 @@
 #
 # ## Undo
 #
-#   security delete-keychain ~/Library/Keychains/curo-signing.keychain-db
+#   security delete-keychain ~/Library/Keychains/curo-release-signing.keychain-db
 #   # then set CODE_SIGN_IDENTITY back to "-" in project.pbxproj
 
 set -euo pipefail
 
-IDENTITY="Curo Development"
-KEYCHAIN="curo-signing.keychain"
+IDENTITY="Curo Local Release"
+KEYCHAIN="curo-release-signing.keychain"
 KEYCHAIN_PATH="$HOME/Library/Keychains/${KEYCHAIN}-db"
 # Dev-only, guards a throwaway self-signed cert. Never reuse a real password here.
 KEYCHAIN_PASSWORD="curo-local-signing"

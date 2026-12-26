@@ -45,6 +45,7 @@ struct TaskSession: Identifiable, Equatable {
     }
 
     enum UserAction: Equatable {
+        case observedStateChange
         /// The click landed inside the target Curo pointed at.
         case clickedTarget
         /// The click landed somewhere else. Not an error — the user may know
@@ -122,6 +123,8 @@ struct TaskSession: Identifiable, Equatable {
 
     private func described(_ step: Step) -> String {
         switch step.userAction {
+        case .observedStateChange:
+            "the UI changed; verify the actual result rather than assuming the instruction succeeded"
         case .clickedTarget:
             "the user acted on the target Curo pointed at"
         case .clickedElsewhere:

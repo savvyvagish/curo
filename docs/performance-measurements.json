@@ -1,0 +1,151 @@
+{
+  "measurement_scope": "Synthetic fixtures only. Engine uses injected AX, stream and instant planner. API samples are separate live synthetic requests; not a live-browser benchmark.",
+  "engine_before": {
+    "ax_reads": 9,
+    "note": "Synthetic AX/stream; instant injected planner; production engine waits. No human or network time.",
+    "planner_calls": 4,
+    "screenshots": 0,
+    "turn_ms": [
+      829.1504166663799,
+      1403.8998333344352,
+      1402.6260416685545,
+      1403.273583335249
+    ],
+    "workflow_ms": 5038.9951249999285
+  },
+  "engine_after": {
+    "ax_reads": 11,
+    "note": "Synthetic AX/stream; instant injected planner; production engine waits. No human or network time.",
+    "planner_calls": 1,
+    "screenshots": 0,
+    "turn_ms": [
+      801.6070833327831,
+      53.0013333336683,
+      52.06550000002608,
+      52.266666665673256
+    ],
+    "workflow_ms": 958.9719166688155
+  },
+  "stages_after": {
+    "stabilization": {
+      "count": 7,
+      "p50MS": 51.39266666446929,
+      "averageMS": 136.55094047602947,
+      "p95MS": 800.1485416680225
+    },
+    "axRead": {
+      "count": 11,
+      "p50MS": 0.004958332283422351,
+      "averageMS": 0.006742424209898507,
+      "p95MS": 0.0180000024556648
+    },
+    "verification": {
+      "count": 4,
+      "p50MS": 0.009999999747378752,
+      "averageMS": 0.013656249393534381,
+      "p95MS": 0.02045833389274776
+    },
+    "stateBuild": {
+      "count": 11,
+      "p50MS": 0.002625001798151061,
+      "averageMS": 0.002893939381465316,
+      "p95MS": 0.006416667019948363
+    },
+    "localGuidance": {
+      "count": 3,
+      "p50MS": 0.031208332075038925,
+      "averageMS": 0.03497222132864408,
+      "p95MS": 0.054208332585403696
+    },
+    "streamStart": {
+      "count": 1,
+      "p50MS": 0.002625001798151061,
+      "averageMS": 0.002625001798151061,
+      "p95MS": 0.002625001798151061
+    },
+    "analysis": {
+      "count": 4,
+      "p50MS": 0.3573750000214204,
+      "averageMS": 200.6684583329843,
+      "p95MS": 801.5100833326869
+    }
+  },
+  "payload_profile": {
+    "encoding": {
+      "p95MS": 18.415833332255716,
+      "count": 20,
+      "p50MS": 17.506041665910743,
+      "averageMS": 17.53931041657779
+    },
+    "decoding": {
+      "p95MS": 0.15374999929917976,
+      "count": 20,
+      "p50MS": 0.024916666006902233,
+      "averageMS": 0.0331749999531894
+    },
+    "serialization": {
+      "p95MS": 0.2566250004747417,
+      "count": 20,
+      "p50MS": 0.045541666622739285,
+      "averageMS": 0.05729583353968337
+    }
+  },
+  "api_before": {
+    "status": 200,
+    "total_ms": 2713.549249998323,
+    "server_processing_ms": "1837",
+    "request_bytes": 3404,
+    "usage": {
+      "input_tokens": 599,
+      "input_tokens_details": {
+        "cache_write_tokens": 0,
+        "cached_tokens": 0
+      },
+      "output_tokens": 91,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "total_tokens": 690
+    },
+    "model": "gpt-5.6-luna"
+  },
+  "api_after": {
+    "status": 200,
+    "total_ms": 3088.2672909974644,
+    "server_processing_ms": "2411",
+    "request_bytes": 4729,
+    "usage": {
+      "input_tokens": 824,
+      "input_tokens_details": {
+        "cache_write_tokens": 0,
+        "cached_tokens": 0
+      },
+      "output_tokens": 108,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "total_tokens": 932
+    },
+    "model": "gpt-5.6-luna"
+  },
+  "api_repeat": {
+    "status": 200,
+    "total_ms": 12263.46475000173,
+    "server_processing_ms": "11474",
+    "request_bytes": 4729,
+    "usage": {
+      "input_tokens": 824,
+      "input_tokens_details": {
+        "cache_write_tokens": 0,
+        "cached_tokens": 0
+      },
+      "output_tokens": 243,
+      "output_tokens_details": {
+        "reasoning_tokens": 84
+      },
+      "total_tokens": 1067
+    },
+    "model": "gpt-5.6-luna",
+    "continuations_returned": 1
+  }
+}

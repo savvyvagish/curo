@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Curo dynamic guidance fixture</title>
+<style>
+body { font: 18px system-ui; max-width: 850px; margin: 50px auto; }
+button, input { font: inherit; padding: 12px; margin: 8px; }
+#panel { padding: 25px; background: #e8efff; }
+.animate { animation: move 2s ease-in-out; }
+@keyframes move { from { transform: translateX(160px); opacity: .2 } to { transform: none; opacity: 1 } }
+</style>
+<h1>Curo dynamic guidance fixture</h1>
+<p>Local synthetic content. All actions are performed by you. No external network requests.</p>
+<button id="load">Load dashboard</button>
+<button id="fail">Fail deliberately</button>
+<button id="never">Never finish</button>
+<button id="window">Open window</button>
+<p id="status" role="status">Ready</p>
+<main id="panel" aria-busy="false"><h2>Portal</h2></main>
+<script>
+const panel = document.querySelector('#panel');
+const status = document.querySelector('#status');
+function busy(text) { panel.setAttribute('aria-busy', 'true'); status.textContent = text; }
+document.querySelector('#load').onclick = () => {
+  busy('Loading dashboard…');
+  setTimeout(() => {
+    panel.innerHTML = '<h2>Dashboard</h2><label>Name <input id="name" autocomplete="off"></label><button id="continue" disabled>Continue</button><button id="animate">Show animated panel</button>';
+    panel.classList.add('animate');
+    setTimeout(() => { panel.classList.remove('animate'); panel.setAttribute('aria-busy', 'false'); status.textContent = 'Dashboard ready'; }, 2100);
+    document.querySelector('#name').oninput = e => { document.querySelector('#continue').disabled = e.target.value.trim().length < 3; };
+    document.querySelector('#animate').onclick = () => { busy('Animating…'); panel.classList.add('animate'); setTimeout(() => { panel.classList.remove('animate'); panel.setAttribute('aria-busy', 'false'); status.textContent = 'Animation finished'; }, 2100); };
+    document.querySelector('#continue').onclick = () => {
+      panel.innerHTML = '<h2>Assignment details</h2><button id="download">Download assignment</button>';
+      document.querySelector('#download').onclick = () => {
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(new Blob(['Synthetic Curo workflow fixture.'], {type:'text/plain'}));
+        link.href = url; link.download = 'curo-fixture-assignment.txt'; link.click();
+        status.textContent = 'Download requested — verify in your browser Downloads';
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+    };
+  }, 2500);
+};
+document.querySelector('#fail').onclick = () => { status.textContent = 'Action failed. Portal remains open.'; };
+document.querySelector('#never').onclick = () => { busy('Still waiting for the expected page…'); };
+document.querySelector('#window').onclick = () => window.open(location.href, '_blank', 'width=800,height=700');
+</script>

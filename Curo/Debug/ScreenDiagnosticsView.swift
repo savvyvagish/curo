@@ -106,7 +106,7 @@ struct ScreenDiagnosticsView: View {
                     Button("Release") { model.releaseCapture() }
                 }
                 Button("Capture display under cursor") {
-                    Task { await model.captureDisplayUnderCursor() }
+                    model.captureDisplayUnderCursor()
                 }
                 .disabled(model.isCapturing)
             }

@@ -29,6 +29,9 @@ struct GuidanceBubbleView: View {
     /// has to be known first.
     static let width: CGFloat = 300
 
+    /// Tahoe's floating surfaces are rounder than the 12pt cards they replaced.
+    static let cornerRadius: CGFloat = 18
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             CuroOrb(mode: orbMode, size: 14)
@@ -52,15 +55,12 @@ struct GuidanceBubbleView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(width: Self.width, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(CuroTheme.Palette.edge, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 6)
+        // Liquid Glass, as on the command bar. `.regularMaterial` blurs only
+        // the window's own content, which in this transparent overlay is
+        // nothing, so it rendered as a flat grey card over the user's app.
+        .background(CommandBackdrop(cornerRadius: Self.cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 16, x: 0, y: 6)
         // Read as one phrase rather than three fragments, and led by the kind of
         // action so a VoiceOver user hears "Drag and hold" before the details.
         .accessibilityElement(children: .combine)

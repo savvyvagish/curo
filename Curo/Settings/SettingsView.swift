@@ -170,6 +170,17 @@ private struct PermissionsSettingsView: View {
             }
 
             Section {
+                LabeledContent("Accessibility") {
+                    Text(model.hasAccessibilityAccess ? "Enabled" : "Optional")
+                }
+                Text("Curo reads controls and observes changes to guide you accurately. It never clicks or types for you.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !model.hasAccessibilityAccess {
+                    Button("Enable Accessibility in System Settings") { AccessibilityProvider.openSettings() }
+                }
+            }
+
+            Section {
                 LabeledContent("AI analysis") { Text("OpenAI") }
 
                 LabeledContent("Curo") {
@@ -193,7 +204,7 @@ private struct PermissionsSettingsView: View {
 
 // MARK: - About
 
-private struct AboutSettingsView: View {
+struct AboutSettingsView: View {
     private var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -203,7 +214,7 @@ private struct AboutSettingsView: View {
 
     var body: some View {
         VStack(spacing: CuroTheme.Spacing.small) {
-            Image(nsImage: NSImage(named: "CuroMark") ?? NSImage())
+            Image("CuroMark")
                 .resizable().scaledToFit().frame(width: 56, height: 56)
             Text("Curo").font(.title2.weight(.semibold))
             Text("Visual guidance for your Mac.")

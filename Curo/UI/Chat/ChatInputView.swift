@@ -62,12 +62,15 @@ struct ChatInputView: View {
     }
 
     /// Appears only once there is something to submit, keeping the empty state
-    /// as clean as Spotlight's.
+    /// as clean as Spotlight's. Drawn as a keycap, the way macOS shows a key
+    /// to press, rather than as a coloured glyph competing with the text.
     private var submitHint: some View {
         Image(systemName: "return")
             .font(CuroTheme.Typography.submitHint)
-            .foregroundStyle(CuroTheme.Palette.accent)
-            .transition(.opacity)
+            .foregroundStyle(CuroTheme.Palette.placeholderText)
+            .frame(width: 28, height: 22)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .transition(.opacity.combined(with: .scale(scale: 0.9)))
             .accessibilityHidden(true)
     }
 }

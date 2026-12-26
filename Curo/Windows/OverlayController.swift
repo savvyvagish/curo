@@ -11,6 +11,11 @@ final class OverlayController: NSObject, NSWindowDelegate {
     private let content: NSView
     private let onDismiss: () -> Void
 
+    /// Called instead of `onDismiss` when the panel merely loses focus. Losing
+    /// focus is not Escape: the user may simply be looking at the app they
+    /// asked about while Curo thinks. `nil` treats it as a dismissal.
+    var onResignKey: (() -> Void)?
+
     private var panel: OverlayPanel?
 
     /// The application that was in front when Curo opened, so focus returns
@@ -152,7 +157,7 @@ final class OverlayController: NSObject, NSWindowDelegate {
     /// behaves. Reported as intent so application state stays authoritative.
     func windowDidResignKey(_ notification: Notification) {
         guard !isDismissing else { return }
-        onDismiss()
+        (onResignKey ?? onDismiss)()
     }
 
     // MARK: - Construction

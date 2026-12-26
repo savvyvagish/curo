@@ -75,20 +75,12 @@ final class StatusItemController {
         statusItem.button?.setAccessibilityLabel(paused ? "Curo — paused" : "Curo")
         rebuildMenu()
     }
-
-    /// The Curo mark's silhouette, drawn as a template image.
-    ///
-    /// Templating makes macOS ignore the artwork's colour and paint the shape in
-    /// the menu bar's own foreground tint — white on a dark menu bar, black on a
-    /// light one — which is how every system icon behaves. Only the alpha
-    /// channel survives, so the mark keeps its outline and loses its gradient.
-    ///
-    /// The asset is copied before being modified: `NSImage(named:)` returns a
-    /// shared, cached instance, so resizing or templating it in place would
-    /// affect the same object the overlay draws in full colour.
-    private static func menuBarImage() -> NSImage? {
+    /// Preserve the supplied artwork in full colour. Template rendering would
+    /// flatten the icon tile to its alpha silhouette and hide the Curo glyph.
+    /// Copy the appearance-aware asset before changing its display size.
+    static func menuBarImage() -> NSImage? {
         guard let mark = NSImage(named: "CuroMark")?.copy() as? NSImage else {
-            // Only reachable before Scripts/make-app-icon.sh has been run.
+            // Defensive fallback if the bundled asset is unavailable.
             return NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "Curo")
         }
 
@@ -96,7 +88,7 @@ final class StatusItemController {
             width: CuroTheme.Metrics.menuBarIconSize,
             height: CuroTheme.Metrics.menuBarIconSize
         )
-        mark.isTemplate = true
+        mark.isTemplate = false
         mark.accessibilityDescription = "Curo"
         return mark
     }

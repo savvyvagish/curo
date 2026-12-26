@@ -28,6 +28,7 @@ final class BenchmarkRunner {
 
     @ObservationIgnored
     private var task: Task<Void, Never>?
+    @ObservationIgnored private var runID = UUID()
 
     init(captureService: ScreenCaptureService, providerStore: AIProviderStore) {
         self.captureService = captureService
@@ -39,19 +40,23 @@ final class BenchmarkRunner {
         guard !isRunning else { return }
         task?.cancel()
 
+        let id = UUID()
+        runID = id
         task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, runID == id, !Task.isCancelled else { return }
             isRunning = true
             results = [:]
             lastGoal = goal
             statusMessage = "Capturing…"
-            defer { isRunning = false; statusMessage = nil }
+            defer { if runID == id { isRunning = false; statusMessage = nil } }
 
             let screen: CapturedScreen
             do {
                 screen = try await captureService.captureDisplayUnderCursor()
+                guard runID == id, !Task.isCancelled else { return }
                 captureSize = screen.pixelSize
             } catch {
+                guard runID == id, !Task.isCancelled else { return }
                 statusMessage = (error as? ScreenCaptureError)?.errorDescription
                     ?? error.localizedDescription
                 return
@@ -76,6 +81,7 @@ final class BenchmarkRunner {
                     let analysis = try await client.analyzeScreen(
                         goal: goal, screen: screen, context: nil
                     )
+                    guard runID == id, !Task.isCancelled else { return }
                     results[provider] = BenchmarkResult(
                         provider: provider,
                         model: client.modelIdentifier,
@@ -85,6 +91,7 @@ final class BenchmarkRunner {
                         usage: (client as? any AIDiagnosticsProviding)?.lastUsage
                     )
                 } catch {
+                    guard runID == id, !Task.isCancelled, AIError.from(error) != .cancelled else { return }
                     results[provider] = BenchmarkResult(
                         provider: provider,
                         model: client.modelIdentifier,
@@ -101,10 +108,18 @@ final class BenchmarkRunner {
     }
 
     func cancel() {
+        runID = UUID()
         task?.cancel()
         task = nil
         isRunning = false
         statusMessage = nil
+    }
+
+    func clearSensitiveData() {
+        cancel()
+        results = [:]
+        lastGoal = nil
+        captureSize = nil
     }
 
     func setVerdict(_ verdict: BenchmarkResult.Verdict, for provider: AIProvider) {
@@ -113,8 +128,8 @@ final class BenchmarkRunner {
 
     /// A copyable summary of what was recorded. Contains no pixel data.
     var exportSummary: String {
-        guard let lastGoal else { return "No benchmark run yet." }
-        var lines = ["Goal: \(lastGoal)"]
+        guard lastGoal != nil else { return "No benchmark run yet." }
+        var lines = ["Goal: [redacted]"]
         if let captureSize {
             lines.append("Image: \(Int(captureSize.width))×\(Int(captureSize.height))px")
         }
@@ -127,15 +142,15 @@ final class BenchmarkRunner {
             lines.append("  latency: \(String(format: "%.2fs", result.duration))")
             lines.append("  usage: \(result.usage?.summary ?? "not reported")")
             lines.append("  verdict: \(result.verdict.rawValue)")
-            if let error = result.errorMessage {
-                lines.append("  error: \(error)")
+            if result.errorMessage != nil {
+                lines.append("  error: analysis failed")
             } else if let analysis = result.analysis {
                 lines.append("  task state: \(analysis.taskState.rawValue)")
                 lines.append("  confidence: \(String(format: "%.2f", analysis.confidence))")
-                lines.append("  instruction: \(analysis.nextStep?.instruction ?? "—")")
+                lines.append("  instruction: [redacted]")
                 if let target = analysis.nextStep?.target {
                     let bounds = target.normalizedBounds
-                    lines.append("  target: \(target.label)")
+                    lines.append("  target: [redacted]")
                     lines.append(String(
                         format: "  bounds: x %.3f y %.3f w %.3f h %.3f",
                         bounds.minX, bounds.minY, bounds.width, bounds.height

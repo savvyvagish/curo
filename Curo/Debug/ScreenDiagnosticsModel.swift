@@ -36,6 +36,8 @@ final class ScreenDiagnosticsModel {
 
     @ObservationIgnored
     private var analysisTask: Task<Void, Never>?
+    @ObservationIgnored private var captureTask: Task<Void, Never>?
+    @ObservationIgnored private var operationID = UUID()
 
     var provider: AIProvider {
         get { providerStore.provider }
@@ -50,27 +52,37 @@ final class ScreenDiagnosticsModel {
     /// Captures the screen and asks the selected provider, exactly as the overlay
     /// would. Uses the same Phase 1 capture path — there is no second capture
     /// implementation anywhere in Curo.
-    func analyze(goal: String) async {
-        analysisTask?.cancel()
+    func analyze(goal: String) {
+        cancelAnalysis()
+        let id = operationID
+        let task = Task { await self.performAnalysis(goal: goal, id: id) }
+        analysisTask = task
+    }
+
+    private func performAnalysis(goal: String, id: UUID) async {
+        guard id == operationID, !Task.isCancelled else { return }
         isAnalyzing = true
         analysisError = nil
         analysis = nil
         rawResponseJSON = nil
-        defer { isAnalyzing = false }
+        defer { if id == operationID { isAnalyzing = false; analysisPhaseLabel = "" } }
 
         do {
             analysisPhaseLabel = "Capturing…"
             let screen = try await captureService.captureDisplayUnderCursor()
+            guard id == operationID, !Task.isCancelled else { return }
             capture = screen
 
             analysisPhaseLabel = "Asking \(providerStore.provider.displayName)…"
             let client = providerStore.currentClient()
             let result = try await client.analyzeScreen(goal: goal, screen: screen, context: nil)
+            guard id == operationID, !Task.isCancelled else { return }
             analysis = result
             // Raw response is an optional capability, not part of AIClient, so
             // a provider that does not expose it simply yields nil here.
             rawResponseJSON = (client as? any AIDiagnosticsProviding)?.lastRawResponseJSON
         } catch {
+            guard id == operationID, AIError.from(error) != .cancelled, !Task.isCancelled else { return }
             analysisError = (error as? AIError)?.errorDescription
                 ?? (error as? ScreenCaptureError)?.errorDescription
                 ?? error.localizedDescription
@@ -79,8 +91,16 @@ final class ScreenDiagnosticsModel {
     }
 
     func cancelAnalysis() {
+        operationID = UUID()
         analysisTask?.cancel()
         analysisTask = nil
+        captureTask?.cancel()
+        captureTask = nil
+        isCapturing = false
+        capture = nil
+        checks = []
+        analysis = nil
+        rawResponseJSON = nil
         isAnalyzing = false
         analysisPhaseLabel = ""
     }
@@ -114,19 +134,29 @@ final class ScreenDiagnosticsModel {
         displayManager.refresh()
     }
 
-    func captureDisplayUnderCursor() async {
+    func captureDisplayUnderCursor() {
+        captureTask?.cancel()
+        let id = operationID
+        let task = Task { await self.performCapture(id: id) }
+        captureTask = task
+    }
+
+    private func performCapture(id: UUID) async {
+        guard id == operationID, !Task.isCancelled else { return }
         isCapturing = true
         errorMessage = nil
-        defer { isCapturing = false }
+        defer { if id == operationID { isCapturing = false } }
 
         do {
             let captured = try await captureService.captureDisplayUnderCursor()
+            guard id == operationID, !Task.isCancelled else { return }
             capture = captured
             checks = Self.coordinateChecks(
                 for: captured,
                 primaryDisplayHeight: displayManager.primaryDisplayHeight
             )
         } catch {
+            guard id == operationID, !Task.isCancelled else { return }
             // Release the stale image rather than leaving a previous screen's
             // pixels in memory next to an error message.
             capture = nil
@@ -138,8 +168,21 @@ final class ScreenDiagnosticsModel {
 
     /// Drops the held capture so its pixels are not retained longer than needed.
     func releaseCapture() {
+        cancelAnalysis()
+        captureTask?.cancel()
+        captureTask = nil
+        isCapturing = false
         capture = nil
         checks = []
+    }
+
+    func clearSensitiveData() {
+        releaseCapture()
+        analysis = nil
+        analysisError = nil
+        rawResponseJSON = nil
+        errorMessage = nil
+        benchmark.clearSensitiveData()
     }
 
     // MARK: - Coordinate verification

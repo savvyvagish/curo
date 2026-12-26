@@ -28,10 +28,7 @@ private func curoSource(_ relativePath: String, file: String = #filePath) throws
 struct FailureContinuityTests {
 
     private func coordinator() -> TaskCoordinator {
-        TaskCoordinator(
-            captureService: ScreenCaptureService(displayManager: DisplayManager()),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager())
+        makeInertLifecycleCoordinator()
     }
 
     // MARK: - Test A: a failed step keeps the task
@@ -89,7 +86,7 @@ struct FailureContinuityTests {
         // user somewhere they can actually fix it.
         for error in [AIError.missingAPIKey(provider: "OpenAI"),
                       .authenticationFailed,
-                      .captureUnavailable(diagnostic: "denied")] {
+                      .screenRecordingPermissionDenied] {
             let notice = CuroNotice.forFailure(error, canResume: true)
             #expect(!notice.resumesTask, "\(error) needs fixing, not retrying")
             #expect(notice.action != .retry)

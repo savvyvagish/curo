@@ -106,7 +106,9 @@ struct UserFacingCopyTests {
         .requestFailed(status: 500, diagnostic: "upstream exploded"),
         .invalidResponse(diagnostic: "no output"),
         .schemaParsingFailed(diagnostic: "keyNotFound(task_state)"),
-        .captureUnavailable(diagnostic: "denied"),
+        .screenRecordingPermissionDenied,
+        .captureUnavailable(diagnostic: "runtime failure"),
+        .unknownFailure,
         .cancelled,
     ]
 
@@ -170,7 +172,7 @@ struct UserFacingCopyTests {
     @Test("Recovery actions offer only things a person can actually do")
     func recoveryActionsAreConcrete() {
         #expect(AIError.missingAPIKey(provider: "OpenAI").suggestedAction == .openSettings)
-        #expect(AIError.captureUnavailable(diagnostic: "").suggestedAction == .openScreenRecordingSettings)
+        #expect(AIError.screenRecordingPermissionDenied.suggestedAction == .openScreenRecordingSettings)
         #expect(AIError.networkUnavailable.suggestedAction == .retry)
         #expect(AIError.RecoveryAction.retry.title == "Try Again")
     }
@@ -329,7 +331,7 @@ struct NoticeTests {
 
     @Test("A failure carries the error's own plain-language message")
     func failureUsesErrorCopy() {
-        let notice = CuroNotice.forFailure(.captureUnavailable(diagnostic: "denied"), canResume: true)
+        let notice = CuroNotice.forFailure(.screenRecordingPermissionDenied, canResume: true)
         #expect(notice.message == "Curo can't see your screen yet.")
         #expect(notice.action == .openScreenRecordingSettings)
     }

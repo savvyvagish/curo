@@ -21,7 +21,10 @@ final class AIProviderStore {
     @ObservationIgnored
     private var clients: [AIProvider: any AIClient] = [:]
 
-    init(provider: AIProvider = .gemini) {
+    private let pause: PauseController
+
+    init(provider: AIProvider = .gemini, pause: PauseController = PauseController()) {
+        self.pause = pause
         self.provider = provider
     }
 
@@ -34,8 +37,8 @@ final class AIProviderStore {
         if let existing = clients[provider] { return existing }
 
         let created: any AIClient = switch provider {
-        case .gemini: GeminiClient()
-        case .openAI: OpenAIClient()
+        case .gemini: GeminiClient(pause: pause)
+        case .openAI: OpenAIClient(pause: pause)
         }
         clients[provider] = created
         return created

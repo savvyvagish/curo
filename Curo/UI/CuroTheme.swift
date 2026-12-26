@@ -52,14 +52,11 @@ enum CuroTheme {
     /// talking, and smaller again when it is attached to a target.
     enum Orb {
         /// Sitting at the head of the command surface.
-        static let inline: CGFloat = 16
+        static let inline: CGFloat = 18
 
         /// Alone on screen, analysing. Big enough for the internal movement to
         /// be legible, which it is not at `inline`.
-        static let focused: CGFloat = 30
-
-        /// Glow radius as a fraction of the orb's size, so it scales with it.
-        static let glowRatio: CGFloat = 0.24
+        static let focused: CGFloat = 24
 
         /// How far the orb breathes while waiting or typing. Deliberately tiny:
         /// the user's text is the focus, and a pulsing dot beside it competes.
@@ -74,20 +71,20 @@ enum CuroTheme {
     enum Command {
         /// Expanded width. Narrower than the old capsule, which was mostly
         /// empty space either side of a short sentence.
-        static let width: CGFloat = 600
+        static let width: CGFloat = 640
 
         /// Expanded height, and therefore also the orb capsule's diameter when
         /// collapsed — the surface and the orb are the same shape at different
         /// widths, which is what makes the morph read as one object.
-        static let height: CGFloat = 64
+        static let height: CGFloat = 56
 
         /// A capsule at every width: at `height` it is a circle.
         static var cornerRadius: CGFloat { height / 2 }
 
-        static let horizontalPadding: CGFloat = 22
+        static let horizontalPadding: CGFloat = 18
 
         /// Gap between the orb and the text.
-        static let orbSpacing: CGFloat = 14
+        static let orbSpacing: CGFloat = 12
 
         /// Clearance around the surface for its shadow, since the panel is now
         /// transparent and anything drawn outside the content bounds is clipped
@@ -126,6 +123,8 @@ enum CuroTheme {
         static let medium: CGFloat = 12
         /// Sheets and windows.
         static let large: CGFloat = 16
+        /// Tahoe's floating surfaces: notices and cards under the bar.
+        static let surface: CGFloat = 22
     }
 
     // MARK: - Motion
@@ -193,8 +192,8 @@ enum CuroTheme {
 
     enum Typography {
         /// Large, because the field is the entire interface.
-        static let input = Font.system(size: 22)
-        static let submitHint = Font.system(size: 15, weight: .medium)
+        static let input = Font.system(size: 20)
+        static let submitHint = Font.system(size: 12, weight: .semibold)
 
         /// The analysis area, sized well below the input so the bar stays the
         /// centre of gravity.

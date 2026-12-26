@@ -39,6 +39,11 @@ enum AIError: LocalizedError, Equatable {
     /// A screen capture could not be obtained.
     case captureUnavailable(diagnostic: String)
 
+    /// Screen Recording access was refused by macOS.
+    case screenRecordingPermissionDenied
+
+    case unknownFailure
+
     case cancelled
 
     /// What the user is told.
@@ -75,8 +80,10 @@ enum AIError: LocalizedError, Equatable {
             // any of them. Splitting them here would be describing Curo's
             // plumbing rather than their situation.
             "Curo couldn't read your screen."
-        case .captureUnavailable:
+        case .captureUnavailable, .screenRecordingPermissionDenied:
             "Curo can't see your screen yet."
+        case .unknownFailure:
+            "Something went wrong."
         case .cancelled:
             "Stopped."
         }
@@ -92,9 +99,10 @@ enum AIError: LocalizedError, Equatable {
             "Check your key's access in Settings."
         case .networkUnavailable:
             "Check your connection and try again."
-        case .captureUnavailable:
+        case .screenRecordingPermissionDenied:
             "Allow screen access so Curo can guide you."
-        case .rateLimited, .requestFailed, .invalidResponse, .schemaParsingFailed:
+        case .rateLimited, .requestFailed, .invalidResponse, .schemaParsingFailed,
+             .captureUnavailable, .unknownFailure:
             "Try again in a moment."
         case .cancelled:
             nil
@@ -106,14 +114,33 @@ enum AIError: LocalizedError, Equatable {
         switch self {
         case .missingAPIKey, .authenticationFailed, .modelUnavailable:
             .openSettings
-        case .captureUnavailable:
+        case .screenRecordingPermissionDenied:
             .openScreenRecordingSettings
         case .networkUnavailable, .rateLimited, .requestFailed,
-             .invalidResponse, .schemaParsingFailed:
+             .invalidResponse, .schemaParsingFailed, .captureUnavailable, .unknownFailure:
             .retry
         case .cancelled:
             nil
         }
+    }
+
+    /// Preserve typed failures at the task boundary; never infer credentials or
+    /// permissions from an arbitrary error's text.
+    static func from(_ error: any Error) -> AIError {
+        if let error = error as? AIError { return error }
+        if error is CancellationError { return .cancelled }
+        if let error = error as? URLError {
+            return error.code == .cancelled ? .cancelled : .networkUnavailable
+        }
+        if let error = error as? ScreenCaptureError {
+            switch error {
+            case .permissionDenied: return .screenRecordingPermissionDenied
+            case .paused: return .cancelled
+            case .displayUnavailable, .noDisplaysFound, .captureFailed:
+                return .captureUnavailable(diagnostic: error.errorDescription ?? "Capture unavailable")
+            }
+        }
+        return .unknownFailure
     }
 
     /// What a recovery button should offer. Deliberately a small closed set —

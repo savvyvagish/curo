@@ -48,6 +48,7 @@ final class SettingsModel {
 
     private(set) var keyStatus: APIKeyStore.Status
     private(set) var hasScreenAccess: Bool
+    private(set) var hasAccessibilityAccess = AccessibilityProvider.isAuthorized
     private(set) var appearance: CuroAppearance
 
     /// Called when the appearance changes, so the composition root can apply it.
@@ -70,6 +71,7 @@ final class SettingsModel {
     /// Re-reads anything that can change outside Curo — the permission in
     /// particular, which the user grants in System Settings.
     func refresh() {
+        hasAccessibilityAccess = AccessibilityProvider.isAuthorized
         keyStatus = APIKeyStore.status(for: provider)
         hasScreenAccess = ScreenRecordingPermission.isAuthorized
     }

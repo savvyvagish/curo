@@ -33,6 +33,7 @@ final class GeminiClient: AIClient, @unchecked Sendable {
 
     let modelIdentifier: String
     private let session: URLSession
+    private let pause: PauseController
 
     #if DEBUG
     /// The last structured JSON body, kept only so the diagnostics window can
@@ -48,11 +49,12 @@ final class GeminiClient: AIClient, @unchecked Sendable {
     /// - Parameter session: defaults to a session that persists nothing. Never
     ///   `URLSession.shared`, whose on-disk cache would write model responses —
     ///   which describe the user's screen — into `~/Library/Caches`.
-    init(model: String? = nil, session: URLSession = AIURLSession.makeEphemeral()) {
+    init(model: String? = nil, session: URLSession = AIURLSession.makeEphemeral(), pause: PauseController = PauseController()) {
         self.modelIdentifier = APIKeyProvider.model(
             for: .gemini, explicit: model, default: Self.defaultModel
         )
         self.session = session
+        self.pause = pause
     }
 
     // MARK: - AIClient
@@ -62,6 +64,8 @@ final class GeminiClient: AIClient, @unchecked Sendable {
         screen: CapturedScreen,
         context: ConversationContext?
     ) async throws -> ScreenAnalysis {
+        let generation = screen.privacyGeneration ?? pause.generation
+        try pause.checkAccess(generation: generation)
         guard let apiKey = APIKeyProvider.key(for: .gemini) else {
             throw AIError.missingAPIKey(provider: AIProvider.gemini.displayName)
         }
@@ -89,7 +93,9 @@ final class GeminiClient: AIClient, @unchecked Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await pause.withAccess(generation: generation) { [session] in
+                try await session.data(for: request)
+            }
         } catch is CancellationError {
             throw AIError.cancelled
         } catch let error as URLError {
@@ -184,7 +190,7 @@ final class GeminiClient: AIClient, @unchecked Sendable {
         }
 
         #if DEBUG
-        lastRawResponseJSON = json
+        lastRawResponseJSON = ResponseDiagnostics.redacted(json)
         lastUsage = envelope.usage.map {
             AIUsage(
                 inputTokens: $0.totalInputTokens,

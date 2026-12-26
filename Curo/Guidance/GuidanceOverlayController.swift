@@ -68,6 +68,9 @@ final class GuidanceOverlayController {
 
     func dismiss() {
         panel?.orderOut(nil)
+        panel?.contentView = nil
+        hostingView = nil
+        panel = nil
         Log.guidance.info("Guidance dismissed")
     }
 

@@ -17,12 +17,13 @@ import CoreGraphics
 enum ScreenRecordingPermission {
 
     enum Status: Equatable {
-        /// Capture will work.
+        /// macOS currently reports Screen Recording access; capture can still fail.
         case authorized
-        /// Not granted, and Curo has not yet asked in this installation.
+        /// Not granted, and Curo has not yet asked in this launch.
+        /// Preflight cannot distinguish a past denial from never having asked.
         case notRequested
-        /// Not granted, and asking again would show nothing — the user has to
-        /// change it in System Settings.
+        /// Not granted after this launch requested access. This is not a
+        /// complete TCC authorization status; System Settings is the recovery route.
         case denied
     }
 

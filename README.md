@@ -1,374 +1,80 @@
-# Curo
+<p align="center">
+  <img src="docs/images/curo-logo.png" width="120" alt="Curo logo">
+</p>
 
-An AI-powered visual guide for using a computer.
+<h1 align="center">Curo</h1>
 
-Curo watches what you are trying to do, points you toward the next relevant UI
-element, and explains what to click — then waits while **you** perform the action.
+<p align="center">Ask your Mac how to do something, and Curo shows you where to click.</p>
 
-**Curo guides. The user acts.** Curo never clicks, never types, never moves your
-cursor, and never drives your applications. That boundary is a product principle,
-not a temporary limitation.
+You know when you're in an app and you just can't find the button? You end up googling it, and the answer is from three versions ago and nothing looks the same.
 
-## Status: Phase 1 — screen perception
+Curo is a small Mac app I'm making for that. You ask your question right there on the screen, and it points at the thing you need to click.
 
-There is still deliberately no intelligence: no AI, no network calls, no OCR, no
-Accessibility APIs, no automation, and no cursor control. Curo can now *see* the
-screen and reason about its geometry — nothing more.
+## How it works
 
-What exists today:
+Say I'm on Spotify and I want to add a song to my playlist. I press `Option` + `.` and type it the way I'd ask a friend:
 
-- A menu-bar-only utility (no Dock icon) that stays resident in the background.
-- A global shortcut (⌥.) that toggles the Curo overlay from any application.
-- A Spotlight-style input overlay that takes keyboard focus immediately.
-- Return submits locally, Escape dismisses, and the previously active app is restored.
-- Display discovery, screen capture via ScreenCaptureKit, and a coordinate
-  mapping layer (see below).
+<p align="center">
+  <img src="docs/images/ask.png" width="720" alt="Curo's question bar open over Spotify, with 'how to add this song to my playlist' typed in">
+</p>
 
-## Screen perception
+Curo looks at the screen, finds the right button and points to it:
 
-`Curo/Screen` is the perception layer. It returns models, never views, so a later
-vision phase can consume it without dragging UI along.
+<p align="center">
+  <img src="docs/images/point.png" width="640" alt="Curo's blue pointer on the plus button in Spotify, with a note saying to click it">
+</p>
 
-| Type | Responsibility |
-| --- | --- |
-| `DisplayManager` | Discovers displays and finds the one under the pointer. Uses `NSScreen` + `CGDisplayBounds` only, so it needs **no permission**. |
-| `ScreenCaptureService` | Captures a display via ScreenCaptureKit at native pixel resolution. |
-| `DisplayInfo` | One display's id, bounds, scale factor and global origin. |
-| `CapturedScreen` | An image plus the geometry needed to interpret it. |
-| `CoordinateMapper` | Converts points between the four coordinate spaces. |
+I click it. If there's another step after that, Curo shows me that one too.
 
-### Coordinate spaces
+**Curo never clicks or types for you.** It only shows you where to go, and you do the rest.
 
-Four spaces, kept explicitly distinct because conflating any two produces
-guidance that points at the wrong place — often only on a second display:
+When you don't need it, it stays out of the way in the menu bar at the top of your screen. You can pause it or quit it from there.
 
-1. **Image pixels** — top-left origin, Y down. A 2× display yields an image twice
-   the display's point size.
-2. **Display-local points** — top-left origin of *that* display, Y down.
-3. **Global CoreGraphics points** — top-left of the *primary* display, Y down.
-   What `CGDisplayBounds` and ScreenCaptureKit report. Origins may be negative.
-4. **Global AppKit points** — bottom-left of the primary display, **Y up**. What
-   `NSScreen.frame`, `NSEvent.mouseLocation` and window positioning use.
+<p align="center">
+  <img src="docs/images/menu.png" width="420" alt="Curo's menu in the Mac menu bar: Ask Curo, Pause Curo, Settings, Quit Curo">
+</p>
 
-Scale is always derived from the image that actually arrived, never from the
-display's advertised scale factor, so a resized capture cannot silently corrupt
-the mapping.
+## What about my privacy?
 
-### Privacy
+Curo has to see your screen to help you, so here's what happens:
 
-Captures exist in memory only, for as long as one request needs them. Nothing is
-written to disk and nothing derived from pixels is logged — the `screen` category
-records geometry, timings and permission state only.
+- When you ask something, Curo sends the names of the buttons and labels on your screen to OpenAI, and a screenshot too if it needs one. That's the AI that works out where to point.
+- The screenshot is of the whole display you're on, so close anything private before you ask.
+- While it's helping you, it keeps an eye on the screen to see when you've done the step. That part stays on your Mac, and it never sends video.
+- When you're not using it, or it's paused, it doesn't look at your screen.
+- Curo doesn't save your screenshots. What OpenAI does with the data it receives is covered by their own policies.
 
-Screenshots **are** sent to OpenAI: that is how Curo reads a screen, and it is
-stated plainly everywhere the user can see it. This section previously read
-"nothing is written to disk, uploaded, or logged", which was written before the
-AI layer existed and had quietly become false.
+There's a longer version in the [privacy notes](docs/privacy-audit.md).
 
-### Data retention policy
+## Trying it
 
-| Data | Where it lives | How long |
-|---|---|---|
-| Screen images | memory, inside one `analyse` call | one request; never written to disk |
-| Encoded request body | memory | in flight |
-| Raw model responses | memory, **`#if DEBUG` only** | until the next request; absent from release builds |
-| Task context (goal, step text) | memory, `TaskSession` | the active task; released when it completes |
-| API key | `~/.config/curo/<provider>-api-key`, mode `0600` | until removed; never readable by the UI |
-| Logs | unified log | geometry, timings, state — redacted content, never keys or pixels |
-| Analytics | — | none, and none is planned |
+There's no download button yet, so for now you have to build it yourself. If you've never used Xcode, ask a friend who codes to help with this bit.
 
-Two rules that are easy to break by accident:
+You'll need:
 
-- **Never use `URLSession.shared` for a provider.** Its default on-disk cache
-  wrote whole OpenAI replies — screen summaries included — into
-  `~/Library/Caches/`, where they survived quit and relaunch. `AIURLSession`
-  exists to prevent that, and a test asserts no client defaults to `.shared`.
-- **Verify on the filesystem, not only in the source.** The cache leak above was
-  invisible to every code-level check, because Curo never wrote the file —
-  Foundation did. Run the app, then look at `~/Library/Caches/<bundle id>` and
-  `lsof` before shipping.
+- a Mac on macOS 27 or later
+- Xcode 27 or later
+- an [OpenAI API key](https://platform.openai.com/api-keys) (OpenAI charges your account for what you use)
 
-### Pausing
-
-`PauseController` is checked inside `ScreenCaptureService.capture` — before the
-permission preflight — so no code path can capture while Curo is paused, and a
-paused Curo cannot even provoke a permission prompt.
-
-### Permission
-
-ScreenCaptureKit requires **Screen Recording** permission. Curo never asks at
-launch: display geometry is available without it, and the prompt is triggered
-only by an actual capture attempt. macOS shows that prompt once per app, so after
-a denial Curo directs the user to System Settings rather than silently failing.
-
-## Tests
+Then, in Terminal:
 
 ```bash
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
-  xcodebuild test -project Curo.xcodeproj -scheme Curo \
-  -configuration Debug -derivedDataPath ./build -destination 'platform=macOS'
-```
-
-`CuroTests` covers the coordinate and geometry logic against hand-built display
-configurations — Retina and non-Retina, fractional scales, negative origins, and
-displays stacked vertically or horizontally — so arrangements the development Mac
-does not physically have are still covered.
-
-## Debug tools
-
-Debug builds add **Screen Diagnostics…** to the menu bar: display geometry,
-cursor position, live capture, and a coordinate round-trip table. All of
-`Curo/Debug` is wrapped in `#if DEBUG` and absent from release builds.
-
-## Requirements
-
-- macOS 27.0 or later
-- Xcode 27.0 or later
-
-## Building
-
-`xcode-select` on this machine points at the Command Line Tools, so builds pass
-`DEVELOPER_DIR` explicitly rather than requiring `sudo xcode-select`:
-
-```bash
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
-  xcodebuild -project Curo.xcodeproj -scheme Curo \
-  -configuration Debug -derivedDataPath ./build build
-
-open ./build/Build/Products/Debug/Curo.app
-```
-
-### Code signing
-
-Run this once per machine before the first build:
-
-```bash
+git clone https://github.com/savvyvagish/curo.git
+cd curo
 ./Scripts/setup-signing.sh
+open Curo.xcodeproj
 ```
 
-It creates a self-signed **"Curo Development"** certificate in a dedicated
-keychain. No Apple Developer account is needed.
+You only run the signing script once. It stops macOS from asking for screen permission again every time you rebuild.
 
-This is not cosmetic. Curo previously signed ad-hoc (`CODE_SIGN_IDENTITY = "-"`),
-and macOS identifies an app to TCC — the privacy system behind Screen Recording
-— by its code signature. An ad-hoc build gets a **new cdhash on every rebuild**,
-so every compile produced what macOS considered a different app, and the Screen
-Recording grant had to be re-approved after each one.
+Press Run in Xcode, and Curo will ask for two things: permission to see your screen, and your OpenAI key. You can also turn on Accessibility in Curo's settings. It's optional, but it helps Curo find buttons more accurately.
 
-With a fixed certificate the designated requirement becomes
+After that, press `Option` + `.` in any app and ask away. `Esc` closes it.
 
-```
-identifier "com.curo.app" and certificate root = H"9a41587d…"
-```
+## Where it's at
 
-which contains no hash of the binary, so recompiling cannot invalidate it. Grant
-Screen Recording once and it persists.
+Curo is still early (version 0.1). Sometimes it takes a while to answer, and sometimes it gets stuck or points at the wrong thing. If that happens to you, [open an issue](https://github.com/savvyvagish/curo/issues) and tell me which app you were in and what you asked.
 
-To undo:
+## For developers
 
-```bash
-security delete-keychain ~/Library/Keychains/curo-signing.keychain-db
-# then set CODE_SIGN_IDENTITY back to "-" in project.pbxproj
-```
-
-Curo has no Dock icon, so quit it from the menu bar or with `pkill -x Curo`.
-
-## App icon and overlay mark
-
-Both are generated from one square source image, ideally 1024×1024 with
-transparency:
-
-```bash
-./Scripts/make-app-icon.sh path/to/curo-logo.png
-```
-
-This writes every macOS icon size into `Curo/Assets.xcassets/AppIcon.appiconset`
-and the overlay's leading mark into `CuroMark.imageset`, along with the
-`Contents.json` that references them. Rebuild afterwards.
-
-The catalogue is checked in with **unassigned slots** so a fresh clone builds
-without warnings. Until the script is run, the overlay falls back to an SF Symbol
-of the same silhouette and the app has no custom icon.
-
-The menu bar deliberately uses a monochrome template symbol rather than the
-colour mark, because menu bar icons must invert against light and dark menu bars.
-
-## Watching logs
-
-Curo logs through `os.Logger` under the `com.curo.app` subsystem:
-
-```bash
-log stream --predicate 'subsystem BEGINSWITH "com.curo"' --level info
-```
-
-Categories: `app`, `hotkey`, `overlay`, `statusitem`, `state`.
-
-## Known limitation: shortcut conflicts
-
-Curo binds ⌥. through `RegisterEventHotKey`, which succeeds even when something
-else already holds that combination. macOS exposes no way to ask who owns a
-shortcut, so a clash cannot be detected — both handlers simply respond.
-
-No macOS default binds ⌥., so it is free of the system conflict that ⌥⌘Space
-carries ("Show Finder search window"). It does shadow the "≥" character that
-⌥. otherwise types on a US layout, for as long as Curo is running.
-
-Verified behaviour: registering the same combination from a second process while
-Curo is running returns `OSStatus 0`. `eventHotKeyExistsErr` (-9878) comes back
-only when the *same* process registers a combination twice.
-
-Until Phase 1 makes the shortcut configurable, the workarounds are to disable the
-conflicting system or application shortcut, or to change Curo's preferred
-shortcut in `HotkeyManager.Shortcut`. The menu bar item always shows the binding
-Curo actually holds.
-
-## Architecture
-
-```
-Curo/
-├── App/         Application lifecycle and global state
-├── Models/      Data structures shared between layers
-├── Windows/     AppKit window behaviour and overlay management
-├── Services/    System integrations (hotkeys today; capture and AI later)
-├── UI/          SwiftUI views, presentation logic, design tokens
-└── Utilities/   Small reusable helpers
-```
-
-The layers stay decoupled: `AppState` contains no AppKit, views never manage
-windows, and `HotkeyManager` knows nothing about overlays. `AppDelegate` is the
-single composition root that wires them together.
-
-`Curo.xcodeproj` uses a filesystem-synchronized group, so new Swift files added
-anywhere under `Curo/` join the target automatically — the project file does not
-need editing.
-
-The target builds in Swift 6 language mode with
-`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Everything is main-actor isolated
-unless it says otherwise, which is why UI types carry no `@MainActor`
-annotations; the few genuinely non-isolated places — `Log`, and the Carbon hot
-key callback — are marked `nonisolated` explicitly.
-
-## AI providers
-
-Curo supports two vision providers behind one `AIClient` abstraction. Only the
-provider you intend to use needs a key.
-
-| | Gemini | OpenAI |
-| --- | --- | --- |
-| API | Interactions `POST /v1beta/interactions` | Responses `POST /v1/responses` |
-| Default model | `gemini-3.7-flash` | `gpt-5.6-luna` |
-| Auth header | `x-goog-api-key` | `Authorization: Bearer` |
-| Structured output | `response_format.schema` | `text.format`, `strict: true` |
-| Request limit | 20 MB | 512 MB |
-| Env key | `GEMINI_API_KEY` | `OPENAI_API_KEY` |
-| Env model | `CURO_GEMINI_MODEL` | `CURO_OPENAI_MODEL` |
-| Key file | `~/.config/curo/gemini-api-key` | `~/.config/curo/openai-api-key` |
-
-Both are their providers' current recommended APIs: Gemini's `generateContent`
-and OpenAI's Chat Completions are each documented as legacy or superseded.
-Requests are plain JSON over `URLSession`, so there is no SDK dependency.
-
-```bash
-mkdir -p ~/.config/curo
-printf '%s' "your-key" > ~/.config/curo/gemini-api-key   # and/or openai-api-key
-chmod 600 ~/.config/curo/*-api-key
-```
-
-Keys come from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
-and [platform.openai.com](https://platform.openai.com/api-keys). The environment
-variables work from Xcode and a terminal.
-
-The **file** is what matters for the real app: a menu bar app launched by Finder
-is started by **launchd, not your shell**, so it inherits none of your exported
-variables — the environment variable alone would work under Xcode and
-mysteriously fail for the real app.
-
-Keys are never hardcoded, logged, shown in a view, or included in an error
-message. Only presence and source are ever reported.
-
-`CURO_CONFIDENCE_THRESHOLD` (default `0.6`) sets the point below which an answer
-is shown as uncertain rather than as direction.
-
-### Model choices
-
-**`gpt-5.6-luna`** is the OpenAI default because it is the cost-optimised tier
-that still supports image input and structured outputs — the tier-comparable
-counterpart to Gemini's Flash model, which makes the benchmark a fair comparison
-rather than a price-bracket mismatch. `CURO_OPENAI_MODEL` switches to
-`gpt-5.6-terra` or `gpt-5.6-sol` when more capability is worth the cost.
-
-**Image detail** is `auto`, which resolves to `original` on GPT-5.6 and preserves
-the screenshot's dimensions. OpenAI documents this as the setting that excels at
-small-object detection — exactly what locating a toolbar button needs. `low`
-would downscale to 512×512 and cost less, but a cheaper request that points at
-the wrong control is worth nothing.
-
-### Benchmark
-
-Debug builds include a benchmark in **Screen Diagnostics…**: one capture is
-shared by both providers, so no difference in the answers can be blamed on the
-screen. Ten tasks span Gmail, browsers, System Settings, Finder and VS Code, and
-two are traps — a control that is not on screen, and a request for something that
-does not exist. Expected answers are recorded before any provider runs.
-
-No winner is computed. Whether a box actually surrounds the intended control is a
-judgement only a person can make, so grading happens through the verdict pickers.
-
-Cost safety: one run is one capture and at most two requests. No loops, no
-retries, no background calls; unconfigured providers are skipped rather than
-attempted.
-
-### Production note
-
-A distributed macOS app **cannot** keep an API key secret from a determined
-user. The developer-supplied keys here are acceptable for local development
-only. Everything above `AIClient` depends on that protocol rather than on any
-vendor, so a server-side proxy holding the credential can be introduced by
-conforming one new type — no change to the UI or the screen layer.
-
-### Coordinate chain
-
-Curo has **one internal contract**: `normalizedBounds`, a `CGRect` with all
-components 0–1, x-first, origin top-left, Y downward. Each provider normalises
-into it **inside its own adapter**, so no vendor convention reaches shared code.
-
-The two native formats genuinely differ. Gemini emits `[ymin, xmin, ymax, xmax]`
-as integers 0–1000 — Y first, and not 0–1 — which Curo requests because it is
-what that model is trained to produce. OpenAI has no trained box convention, so
-its schema asks for Curo's contract directly as x/y/width/height fractions;
-there, the schema *is* the specification.
-
-```
-Gemini box_2d                    OpenAI x/y/width/height
-0…1000, Y first                  0…1 fractions
-      ↓ GeminiTargetDecoder            ↓ OpenAITargetDecoder
-      └──────────────┬──────────────────┘
-                     ↓
-normalizedBounds   CGRect 0…1, x-first, top-left origin
-      ↓ × image pixel size
-model image pixels
-      ↓ ImageTransform  (identity while captures are unresized)
-screenshot pixels
-      ↓ CoordinateMapper  (Phase 1)
-global display coordinates
-```
-
-Phase 2 stops after normalisation: coordinates are carried and displayed, never
-rendered or acted on.
-
-### Privacy
-
-Curo only looks at your screen when you ask it to. A capture happens inside a
-user-initiated request and nowhere else — there is no timer, no polling, no
-background capture. The screenshot is sent only to the selected provider's
-endpoint, is released as soon as the request completes, and is never written to
-disk, never logged, and never sent anywhere else. The `ai` log category records
-model, sizes, timings and status only.
-
-## Credentials
-
-There are no secrets in Phase 0, and none are committed at any point.
-
-When Phase 1 introduces an AI client, credentials will be supplied at runtime via
-an untracked `Secrets.xcconfig` (already in `.gitignore`) or the macOS Keychain.
-API keys must never be hardcoded in source or checked into Git.
+It's written in Swift. The [technical notes](docs/technical-notes.md) cover how it's put together, how to run the tests and how to debug it. There's also a page on [how Curo reads the screen](docs/hybrid-perception.md).

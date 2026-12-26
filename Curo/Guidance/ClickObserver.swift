@@ -1,5 +1,14 @@
 import AppKit
 
+/// The observation boundary used by the task loop; tests supply mouse events
+/// without installing a system monitor.
+protocol TaskClickObserving: AnyObject {
+    var isObserving: Bool { get }
+    var observedCount: Int { get }
+    func start(trigger: ClickObserver.Trigger, onClick: @escaping (CGPoint) -> Void)
+    func stop()
+}
+
 /// Notices when the user clicks. **Observation only.**
 ///
 /// ## The distinction this type exists to enforce
@@ -30,7 +39,7 @@ import AppKit
 /// background watching of the user's clicks. Nothing is recorded, stored or
 /// transmitted: a click's only effect is to tell Curo that the screen may now be
 /// worth looking at again.
-final class ClickObserver {
+final class ClickObserver: TaskClickObserving {
 
     /// Ignores a second click arriving within this window, so one physical
     /// click can never become two analyses. Double-clicks and the stray extra

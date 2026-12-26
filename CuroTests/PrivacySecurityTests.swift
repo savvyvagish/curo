@@ -230,7 +230,7 @@ struct ScreenshotLifecycleTests {
         let source = try curoSource("Guidance/TaskCoordinator.swift")
         #expect(!source.contains("var lastCapture"))
         #expect(!source.contains("private var screen:"))
-        #expect(source.contains("let screen = try await captureService"))
+        #expect(source.contains("let screen = try await captureScreen()"))
     }
 
     @Test("No provider may use a session that caches responses to disk")
@@ -291,12 +291,7 @@ struct ScreenshotLifecycleTests {
 struct PauseTests {
 
     private func makeCoordinator(pause: PauseController) -> TaskCoordinator {
-        TaskCoordinator(
-            captureService: ScreenCaptureService(
-                displayManager: DisplayManager(), pause: pause),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager(),
-            pause: pause)
+        makeInertLifecycleCoordinator(pause: pause)
     }
 
     @Test("Pausing refuses to start a task at all")
@@ -360,7 +355,7 @@ struct PauseTests {
         let source = try curoSource("Screen/ScreenCaptureService.swift")
         let pauseIndex = try #require(source.range(of: "pause.isPaused")).lowerBound
         let permissionIndex = try #require(
-            source.range(of: "ScreenRecordingPermission.requestIfNeeded")).lowerBound
+            source.range(of: "guard requestPermission()")).lowerBound
         #expect(pauseIndex < permissionIndex)
     }
 }
@@ -372,10 +367,7 @@ struct PauseTests {
 struct TaskCleanupTests {
 
     private func coordinator() -> TaskCoordinator {
-        TaskCoordinator(
-            captureService: ScreenCaptureService(displayManager: DisplayManager()),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager())
+        makeInertLifecycleCoordinator()
     }
 
     @Test("Cancelling releases the session and everything screen-derived")
@@ -440,10 +432,7 @@ struct TaskCleanupTests {
 struct StaleResponseTests {
 
     private func coordinator() -> TaskCoordinator {
-        TaskCoordinator(
-            captureService: ScreenCaptureService(displayManager: DisplayManager()),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager())
+        makeInertLifecycleCoordinator()
     }
 
     @Test("Every task gets a fresh identity, so a late response cannot match")
@@ -474,7 +463,7 @@ struct StaleResponseTests {
         let body = String(source[analyse.upperBound..<apply.lowerBound])
 
         let awaits = body.components(separatedBy: "await ").count - 1
-        let checks = body.components(separatedBy: "isCurrent(sessionID)").count - 1
+        let checks = body.components(separatedBy: "isCurrent(sessionID, cycle: cycle)").count - 1
         #expect(awaits >= 2)
         #expect(checks >= awaits, "an await is not followed by an identity check")
     }
@@ -517,10 +506,7 @@ struct SystemStateTests {
 
     @Test("A locked screen does not continue stale guidance")
     func lockSuspendsGuidance() {
-        let coordinator = TaskCoordinator(
-            captureService: ScreenCaptureService(displayManager: DisplayManager()),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager())
+        let coordinator = makeInertLifecycleCoordinator()
         coordinator.start(goal: "Move image.png to Pictures.")
 
         coordinator.suspend(reason: "the screen locked")
@@ -574,7 +560,7 @@ struct SystemStateTests {
 @Suite("No background activity")
 struct IdlenessTests {
 
-    @Test("Nothing polls, times or loops the screen")
+    @Test("Screen observation is confined to the task-scoped perception layer")
     func noPollingAnywhere() throws {
         // The strongest privacy property Curo has is that an idle Curo makes no
         // captures and no requests. That is a property of there being no timer.
@@ -583,18 +569,19 @@ struct IdlenessTests {
             // The guidance overlay and benchmark legitimately schedule one-shot
             // work; a repeating timer is what would constitute polling.
             #expect(!source.contains("Timer.scheduledTimer"), "\(path) schedules a timer")
-            #expect(!source.contains("repeats: true"), "\(path) repeats a timer")
+            if path != "PerceptionEngine.swift" {
+                #expect(!source.contains("repeats: true"), "\(path) repeats a timer")
+            }
             #expect(!source.contains("DispatchSourceTimer"), "\(path) uses a timer source")
-            #expect(!source.contains("SCStream("), "\(path) opens a capture stream")
+            if path != "LiveScreenObserver.swift" {
+                #expect(!source.contains("SCStream("), "\(path) opens a capture stream")
+            }
         }
     }
 
     @Test("An idle coordinator holds no task and no click")
     func idleHoldsNothing() {
-        let coordinator = TaskCoordinator(
-            captureService: ScreenCaptureService(displayManager: DisplayManager()),
-            providerStore: AIProviderStore(provider: .openAI),
-            displayManager: DisplayManager())
+        let coordinator = makeInertLifecycleCoordinator()
 
         #expect(coordinator.state == .idle)
         #expect(coordinator.session == nil)
@@ -722,9 +709,9 @@ struct PrivacyCopyTests {
 
     @Test("The copy states the guarantees the implementation actually provides")
     func statesRealGuarantees() {
-        #expect(PrivacyCopy.howItWorks.contains("isn't continuously recorded"))
+        #expect(PrivacyCopy.howItWorks.contains("Video is never sent"))
         #expect(PrivacyCopy.howItWorks.contains("aren't saved"))
-        #expect(PrivacyCopy.settingsSummary.contains("never in the background"))
+        #expect(PrivacyCopy.settingsSummary.contains("while idle or paused"))
     }
 
     @Test("Pause is described as what Curo stops doing, not as a system guarantee")
@@ -748,5 +735,20 @@ struct PrivacyCopyTests {
             #expect(!source.contains("sends the screen image needed"),
                     "\(file) has its own copy of a privacy sentence")
         }
+    }
+}
+
+@Suite("Sensitive logging")
+struct SensitiveLoggingTests {
+    @Test("Screen prose is not interpolated into logs, including private logs")
+    func contentFreeLogs() throws {
+        let forbidden = ["request, privacy:", "targetLabel, privacy:", "why, privacy:",
+                         "value, privacy:", "rawResponseJSON, privacy:", "base64Data, privacy:",
+                         "screenSummary, privacy:", "instruction, privacy:"]
+        for (path, source) in try allCuroSources() {
+            for token in forbidden { #expect(!source.contains(token), "Sensitive logging in \(path): \(token)") }
+        }
+        let capture = try curoSource("Screen/ScreenCaptureService.swift")
+        #expect(!capture.contains("error.localizedDescription, privacy: .public"))
     }
 }

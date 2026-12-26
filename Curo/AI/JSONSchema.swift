@@ -67,9 +67,11 @@ indirect enum JSONSchema: Encodable {
 
         case .stringEnum(let values, let description, let nullable):
             try encodeType("string", nullable: nullable, into: &container)
-            // OpenAI requires "null" among the permitted values too, not just in
-            // the type union, or a null reply violates the enum constraint.
-            try container.encode(nullable ? values + ["null"] : values, forKey: .enum)
+            // The enum constraint must admit JSON null as well as the strings;
+            // the literal string "null" is a different value.
+            var allowedValues = container.nestedUnkeyedContainer(forKey: .enum)
+            for value in values { try allowedValues.encode(value) }
+            if nullable { try allowedValues.encodeNil() }
             try container.encodeIfPresent(description, forKey: .description)
 
         case .array(let items, let description, let minItems, let maxItems):

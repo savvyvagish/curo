@@ -62,6 +62,7 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
     let reasoningEffort: OpenAIReasoningEffort
 
     private let session: URLSession
+    private let pause: PauseController
 
     #if DEBUG
     private(set) nonisolated(unsafe) var lastRawResponseJSON: String?
@@ -71,13 +72,14 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
     init(
         model: String? = nil,
         reasoningEffort: OpenAIReasoningEffort? = nil,
-        session: URLSession = AIURLSession.makeEphemeral()
+        session: URLSession = AIURLSession.makeEphemeral(), pause: PauseController = PauseController()
     ) {
         self.modelIdentifier = APIKeyProvider.model(
             for: .openAI, explicit: model, default: Self.defaultModel
         )
         self.reasoningEffort = OpenAIReasoningEffort.resolved(explicit: reasoningEffort)
         self.session = session
+        self.pause = pause
     }
 
     // MARK: - AIClient
@@ -87,14 +89,16 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
         screen: CapturedScreen,
         context: ConversationContext?
     ) async throws -> ScreenAnalysis {
+        let generation = screen.privacyGeneration ?? pause.generation
+        try pause.checkAccess(generation: generation)
         guard let apiKey = APIKeyProvider.key(for: .openAI) else {
             throw AIError.missingAPIKey(provider: AIProvider.openAI.displayName)
         }
 
-        let payload = try ScreenEncoder.encode(
+        let payload = try LatencyMetrics.shared.measure(.encoding) { try ScreenEncoder.encode(
             screen,
             maximumBytes: AIProvider.openAI.maximumRequestBytes
-        )
+        ) }
         let started = Date()
 
         Log.ai.info(
@@ -107,11 +111,15 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
             """
         )
 
-        let request = try makeURLRequest(apiKey: apiKey, goal: goal, payload: payload, context: context)
+        let request = try LatencyMetrics.shared.measure(.serialization) {
+            try makeURLRequest(apiKey: apiKey, goal: goal, payload: payload, context: context)
+        }
 
-        let (data, _) = try await send(request)
+        let (data, _) = try await send(request, generation: generation)
 
-        let decoded = try decodeAnalysis(from: data, duration: Date().timeIntervalSince(started))
+        let decoded = try LatencyMetrics.shared.measure(.decoding) {
+            try decodeAnalysis(from: data, duration: Date().timeIntervalSince(started))
+        }
 
         #if DEBUG
         RequestMetrics.shared.record(
@@ -142,6 +150,42 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
 
     // MARK: - Sending
 
+    /// Text-only semantic reasoning over a current, bounded Accessibility tree.
+    /// Shares transport, credentials, cancellation and store:false with vision.
+    func planUI(goal: String, state: ComputerState, context: ConversationContext?,
+                verification: String, generation: UUID) async throws -> SemanticPlan {
+        try pause.checkAccess(generation: generation)
+        guard let apiKey = APIKeyProvider.key(for: .openAI) else {
+            throw AIError.missingAPIKey(provider: AIProvider.openAI.displayName)
+        }
+        let serializationStart = LatencyMetrics.now
+        let body = OpenAIWire.Request(model: modelIdentifier,
+            instructions: SemanticPlan.instructions,
+            input: [.init(role: "user", content: [
+                .text("Original user goal: \(goal)"),
+                .text("Current UI data: \(try state.promptData())"),
+                .text("Previous action history: \(context?.promptSummary ?? "None")"),
+                .text("Local verification: \(verification)")
+            ])],
+            text: .init(format: .init(name: "semantic_guidance", schema: SemanticPlan.schema)),
+            reasoning: .init(effort: reasoningEffort.rawValue),
+            promptCacheKey: "curo-semantic-guidance-v2")
+        var request = URLRequest(url: Self.endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = Self.requestTimeout
+        request.httpBody = try JSONEncoder().encode(body)
+        LatencyMetrics.shared.record(.serialization, since: serializationStart)
+        let (data, _) = try await send(request, generation: generation)
+        let decodingStart = LatencyMetrics.now
+        defer { LatencyMetrics.shared.record(.decoding, since: decodingStart) }
+        let envelope = try JSONDecoder().decode(OpenAIWire.Response.self, from: data)
+        guard let json = envelope.jsonText else { throw AIError.invalidResponse(diagnostic: "missing semantic plan") }
+        // No raw semantic JSON is retained by diagnostics.
+        return try JSONDecoder().decode(SemanticPlan.self, from: Data(json.utf8))
+    }
+
     /// Sends the request, retrying **at most once** and only for failures that a
     /// second attempt could plausibly fix.
     ///
@@ -159,20 +203,25 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
     ///
     /// A retry re-sends the *same* request. It cannot produce a second guided
     /// action, because the analysis it feeds is the same analysis.
-    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func send(_ request: URLRequest, generation: UUID) async throws -> (Data, HTTPURLResponse) {
         var lastError: AIError?
 
         for attempt in 1...2 {
-            try Task.checkCancellation()
+            try pause.checkAccess(generation: generation)
+            let networkStart = LatencyMetrics.now
+            defer { LatencyMetrics.shared.record(.network, since: networkStart) }
+            if attempt > 1 { LatencyMetrics.shared.record(.retry, since: LatencyMetrics.now) }
 
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await pause.withAccess(generation: generation) { [session] in
+                    try await session.data(for: request)
+                }
                 guard let http = response as? HTTPURLResponse else {
                     throw AIError.invalidResponse(diagnostic: "the response was not HTTP")
                 }
 
                 if (200..<300).contains(http.statusCode) {
-                    try Task.checkCancellation()
+                    try pause.checkAccess(generation: generation)
                     return (data, http)
                 }
 
@@ -287,7 +336,7 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
         }
 
         #if DEBUG
-        lastRawResponseJSON = json
+        lastRawResponseJSON = ResponseDiagnostics.redacted(json)
         lastUsage = envelope.usage.map {
             AIUsage(
                 inputTokens: $0.inputTokens,
@@ -323,12 +372,12 @@ final class OpenAIClient: AIClient, @unchecked Sendable {
                     interaction: Interaction.resolve(
                         rawValue: step.interaction,
                         instruction: step.instruction,
-                        unrecognised: { value in
+                        unrecognised: { _ in
                             Log.ai.error(
-                                "Unrecognised interaction '\(value, privacy: .public)'; fell back"
+                                "Unrecognised interaction; fell back"
                             )
                             #if DEBUG
-                            InteractionMetrics.shared.recordUnrecognised(value)
+                            InteractionMetrics.shared.recordUnrecognised("[redacted]")
                             #endif
                         }
                     ),

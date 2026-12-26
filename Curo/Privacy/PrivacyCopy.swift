@@ -16,13 +16,9 @@ import Foundation
 /// Each claim below is a statement about the implementation, and each one is
 /// true of the code as written:
 ///
-/// - *"only when you ask, and after each action"* — `TaskCoordinator` captures
-///   on `start`, on an observed click, and on `revalidate`. There is no timer,
-///   no polling and no screen-difference loop, so an idle Curo captures nothing.
-/// - *"isn't continuously recorded"* — the same fact, said the way a user would
-///   ask it. Curo takes still images at those moments and holds no video.
-/// - *"sends the screen image ... to OpenAI"* — stated plainly rather than
-///   softened. It is the one thing about Curo a user could be surprised by.
+/// - During a task, AX and low-resolution local frames detect changes.
+/// - Semantic UI context and necessary still images may be sent to OpenAI.
+/// - No video stream is sent; idle or paused Curo observes nothing.
 /// - *"isn't saved"* — nothing writes an image to disk anywhere in the app; a
 ///   capture lives in memory for one request.
 ///
@@ -39,22 +35,22 @@ enum PrivacyCopy {
     /// The heart of it: what happens, when, and where it goes. Three short
     /// sentences in the order a user would ask them.
     static let howItWorks =
-        "When you ask for help, Curo sends the screen image it needs to OpenAI for analysis. "
-        + "It looks only when you ask, and once after each action you take during a task. "
-        + "Your screen isn't continuously recorded, and screen images aren't saved."
+        "When you ask for help, Curo sends relevant interface labels and, when needed, a screen image to OpenAI. "
+        + "During your task, it observes interface changes and low-resolution frames locally to wait for the screen to settle. "
+        + "Video is never sent, and screen images aren't saved by Curo. OpenAI's data policies apply to what is sent."
 
     /// The shorter form, for the Settings pane where space is tighter.
     static let settingsSummary =
-        "Curo sends the screen image needed for the current step to OpenAI for analysis. "
-        + "It looks when you ask it to, and after each action you take during a task — "
-        + "never in the background. Screen images aren't saved."
+        "Curo sends relevant interface labels and, when needed, a screen image to OpenAI for analysis. "
+        + "During a task it observes changes locally; video is never sent. "
+        + "It does not capture while idle or paused. Screen images aren't saved by Curo. OpenAI's data policies apply to what is sent."
 
     /// What pausing actually does. Phrased as what Curo stops doing, not as a
     /// guarantee about macOS: pausing does not revoke the system permission, and
     /// implying it did would be exactly the kind of overclaim this file exists
     /// to prevent.
     static let pauseExplanation =
-        "Curo stops capturing your screen and stops sending anything to OpenAI."
+        "Curo stops new captures and requests, and cancels work in progress. Data already sent cannot be recalled."
 
     /// Where the key lives, for the Settings key row.
     static let keyHandling =

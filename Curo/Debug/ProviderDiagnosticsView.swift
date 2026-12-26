@@ -58,7 +58,7 @@ struct ProviderDiagnosticsView: View {
             interactionCounters
 
             if let raw = model.rawResponseJSON {
-                DisclosureGroup("Raw structured response") {
+                DisclosureGroup("Structured response (text redacted)") {
                     ScrollView {
                         Text(raw)
                             .font(.system(.caption, design: .monospaced))
@@ -277,7 +277,7 @@ struct ProviderDiagnosticsView: View {
     }
 
     private func send() {
-        Task { await model.analyze(goal: goal) }
+        model.analyze(goal: goal)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

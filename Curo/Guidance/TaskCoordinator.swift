@@ -10,10 +10,8 @@ import AppKit
 ///
 /// ## What drives it
 ///
-/// **Nothing polls.** There is no timer, no screen-difference loop, and no
-/// repeated questioning of the model. The only thing that advances the loop is
-/// an observed user click, so an idle Curo makes no requests and takes no
-/// captures at all.
+/// Production uses task-scoped AX and visual observation through PerceptionEngine.
+/// A user action or UI event begins a state-aware wait. Idle Curo observes nothing.
 ///
 /// ## What ends it
 ///
@@ -35,7 +33,7 @@ final class TaskCoordinator {
         case settling
         case completed(String)
         case blocked(String)
-        case failed(String)
+        case failed(AIError)
 
         var isActive: Bool {
             switch self {
@@ -49,17 +47,8 @@ final class TaskCoordinator {
     private(set) var session: TaskSession?
     private(set) var lastClick: (point: CGPoint, insideTarget: Bool)?
 
-    /// How long to let the interface redraw after a click before capturing.
-    ///
-    /// **200ms, measured rather than guessed.** Sampling a 60fps screen-capture
-    /// stream through real application transitions and timing the last frame
-    /// that still changed put every warm transition between 94ms and 166ms —
-    /// median 137ms, and 10 of 10 finished inside 200ms.
-    ///
-    /// The previous 350ms was not buying safety. The one transition that ever
-    /// ran long — a *cold* application launch, at ~600ms — overruns 350ms just
-    /// as surely as it overruns 200ms, so the extra 150ms protected against
-    /// nothing while being paid on every single step.
+    /// Compatibility boundary for injected legacy lifecycle fixtures only.
+    /// The production initializer always supplies state-aware perception.
     var settleDelay: Duration = .milliseconds(200)
 
     /// Emitted when there is something to point at, and when there is not.
@@ -74,19 +63,33 @@ final class TaskCoordinator {
     @ObservationIgnored var onCompleted: (() -> Bool)?
     @ObservationIgnored var onStateChange: ((State) -> Void)?
 
-    private let captureService: ScreenCaptureService
-    private let providerStore: AIProviderStore
+    private let captureScreen: @MainActor () async throws -> CapturedScreen
+    private let analyzeScreen: @MainActor (String, CapturedScreen, ConversationContext?) async throws -> ScreenAnalysis
+    private let sleep: @MainActor (Duration) async throws -> Void
     private let displayManager: DisplayManager
-    private let clickObserver: ClickObserver
+    private let clickObserver: any TaskClickObserving
     private let pause: PauseController
     private let confidenceThreshold: Double
+    private var perception: (any TaskPerceiving)?
 
     @ObservationIgnored private var work: Task<Void, Never>?
+
+    /// Scrolling moves the target out from under the highlight without doing
+    /// the step. Production watches for it; injected lifecycle fixtures do not.
+    private let observesScrolling: Bool
+    @ObservationIgnored private var scrollMonitor: Any?
+    @ObservationIgnored private var scrollSettle: Task<Void, Never>?
+
+    /// How long scrolling must stop before the target is looked for again.
+    static let scrollQuiet: Duration = .milliseconds(600)
+    /// Task identity preserves the goal; cycle identity retires individual
+    /// captures, requests, mouse callbacks and delays within that same goal.
+    @ObservationIgnored private var cycleID: UUID?
 
     /// The target currently being pointed at, for hit-testing clicks.
     @ObservationIgnored private var currentTargetGlobalFrame: CGRect?
 
-    init(
+    convenience init(
         captureService: ScreenCaptureService,
         providerStore: AIProviderStore,
         displayManager: DisplayManager,
@@ -94,14 +97,57 @@ final class TaskCoordinator {
         pause: PauseController = PauseController(),
         confidenceThreshold: Double? = nil
     ) {
-        self.captureService = captureService
-        self.providerStore = providerStore
+        self.init(
+            captureScreen: { try await captureService.captureDisplayUnderCursor() },
+            analyzeScreen: { goal, screen, context in
+                try await providerStore.currentClient().analyzeScreen(
+                    goal: goal, screen: screen, context: context)
+            },
+            displayManager: displayManager,
+            clickObserver: clickObserver,
+            pause: pause,
+            confidenceThreshold: confidenceThreshold,
+            observesScrolling: true
+        )
+        let engine = PerceptionEngine(capture: captureService, providers: providerStore,
+                                      displays: displayManager, pause: pause)
+        perception = engine
+        engine.onObservedAction = { [weak self] in
+            guard let self, self.state == .guiding, let session = self.session else { return }
+            self.session?.recordAction(.observedStateChange)
+            self.advanceAfterClick(sessionID: session.id)
+        }
+    }
+
+    /// Injectable asynchronous boundaries keep lifecycle tests independent of
+    /// screen permission, credentials, network requests and wall-clock delays.
+    init(
+        captureScreen: @escaping @MainActor () async throws -> CapturedScreen,
+        analyzeScreen: @escaping @MainActor (String, CapturedScreen, ConversationContext?) async throws -> ScreenAnalysis,
+        displayManager: DisplayManager,
+        clickObserver: any TaskClickObserving,
+        pause: PauseController = PauseController(),
+        confidenceThreshold: Double? = nil,
+        perception: (any TaskPerceiving)? = nil,
+        observesScrolling: Bool = false,
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.observesScrolling = observesScrolling
+        self.captureScreen = captureScreen
+        self.analyzeScreen = analyzeScreen
+        self.sleep = sleep
         self.displayManager = displayManager
         self.clickObserver = clickObserver
         self.pause = pause
         self.confidenceThreshold = confidenceThreshold
             ?? ProcessInfo.processInfo.environment["CURO_CONFIDENCE_THRESHOLD"].flatMap(Double.init)
             ?? 0.6
+        self.perception = perception
+        perception?.onObservedAction = { [weak self] in
+            guard let self, self.state == .guiding, let session = self.session else { return }
+            self.session?.recordAction(.observedStateChange)
+            self.advanceAfterClick(sessionID: session.id)
+        }
     }
 
     var observedClickCount: Int { clickObserver.observedCount }
@@ -109,9 +155,12 @@ final class TaskCoordinator {
     /// Whether there is still a task to pick back up.
     ///
     /// True after a failed or blocked step, because neither clears the session —
-    /// only `cancel()` does. This is what lets Curo say "let's try again"
+    /// completion and `cancel()` do. This is what lets Curo say "let's try again"
     /// instead of "what would you like to do?".
-    var canResume: Bool { session != nil }
+    var canResume: Bool {
+        if case .completed = state { return false }
+        return session != nil
+    }
 
     // MARK: - Starting
 
@@ -129,8 +178,10 @@ final class TaskCoordinator {
             return
         }
 
+        guard pause.allowsScreenData else { return }
         let newSession = TaskSession(goal: goal)
         session = newSession
+        taskStartedAt = LatencyMetrics.now
         Log.guidance.info(
             "Task \(newSession.id.uuidString.prefix(8), privacy: .public) started"
         )
@@ -152,7 +203,10 @@ final class TaskCoordinator {
     ///   fall back to asking for one.
     @discardableResult
     func retry() -> Bool {
-        guard let session else { return false }
+        guard let session, canResume, pause.allowsScreenData else { return false }
+        // Repeated recovery clicks must not start duplicate work. System
+        // revalidation, unlike retry, explicitly supersedes an active cycle.
+        guard !state.isActive else { return true }
 
         Log.guidance.info(
             "Resuming task \(session.id.uuidString.prefix(8), privacy: .public) after a failed step"
@@ -166,12 +220,13 @@ final class TaskCoordinator {
     /// Ends the task and tears everything down.
     func cancel() {
         guard session != nil || state != .idle else { return }
-        work?.cancel()
-        work = nil
-        clickObserver.stop()
+        perception?.stop()
+        invalidateWork()
+        stopObservingInput()
         currentTargetGlobalFrame = nil
         lastClick = nil
         session = nil
+        taskStartedAt = nil
         onGuidanceCleared?()
         setState(.idle)
     }
@@ -187,12 +242,12 @@ final class TaskCoordinator {
     /// stays, because the user's goal did not stop being their goal just because
     /// their Mac locked. `revalidate()` is how it picks back up.
     func suspend(reason: String) {
+        perception?.stop()
         guard state.isActive else { return }
 
         Log.guidance.info("Task suspended: \(reason, privacy: .public)")
-        work?.cancel()
-        work = nil
-        clickObserver.stop()
+        invalidateWork()
+        stopObservingInput()
         // The critical line for §27: these coordinates were computed against a
         // screen geometry that may no longer exist, and pointing at them after a
         // display change would put the mark somewhere arbitrary.
@@ -212,7 +267,11 @@ final class TaskCoordinator {
     /// - Returns: `false` when there is nothing to revalidate.
     @discardableResult
     func revalidate(reason: String) -> Bool {
-        guard let session, !pause.isPaused else { return false }
+        guard let session, canResume, pause.allowsScreenData else { return false }
+
+        // Revalidation supersedes the observation lifetime as well as the AI
+        // request. In-flight stream startup cannot own the new cycle.
+        perception?.stop()
 
         Log.guidance.info(
             "Revalidating task \(session.id.uuidString.prefix(8), privacy: .public): \(reason, privacy: .public)"
@@ -224,50 +283,64 @@ final class TaskCoordinator {
     // MARK: - The loop
 
     private func analyse(sessionID: UUID, isFirst: Bool) {
+        guard isCurrent(sessionID), pause.allowsScreenData else { return }
+        let cycle = replaceWork()
+        stopObservingInput()
+        currentTargetGlobalFrame = nil
         setState(.analysing(isFirst: isFirst))
+        guard isCurrent(sessionID, cycle: cycle) else { return }
 
         work = Task { [weak self] in
-            guard let self else { return }
+            guard let self, isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
             do {
-                let screen = try await captureService.captureDisplayUnderCursor()
-                // Every await is a place the task could have been replaced.
-                guard isCurrent(sessionID) else { return }
-
-                guard var live = session else { return }
+                let generation = pause.generation
+                try pause.checkAccess(generation: generation)
+                guard let live = session else { return }
                 let context = live.recentContext().map {
                     ConversationContext(goal: live.goal).appendingRawSummary($0)
                 }
 
-                let analysis = try await providerStore.currentClient().analyzeScreen(
-                    // The ORIGINAL goal, every time — never the latest instruction.
-                    goal: live.goal,
-                    screen: screen,
-                    context: context
-                )
-                guard isCurrent(sessionID) else {
+                let analysis: ScreenAnalysis
+                let display: DisplayInfo
+                if let perception {
+                    let result = try await perception.analyze(goal: live.goal, context: context)
+                    analysis = result.analysis
+                    display = result.display
+                } else {
+                    let screen = try await captureScreen()
+                    try pause.checkAccess(generation: generation)
+                    guard isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
+                    analysis = try await analyzeScreen(live.goal, screen, context)
+                    display = screen.display
+                }
+                guard isCurrent(sessionID, cycle: cycle), !Task.isCancelled else {
                     Log.guidance.info("Discarded a response belonging to a cancelled task")
                     return
                 }
 
-                apply(analysis, screen: screen, session: &live, sessionID: sessionID)
-                session = live
-            } catch is CancellationError {
-                // Expected on cancel; nothing to report.
+                work = nil
+                apply(analysis, display: display, sessionID: sessionID, cycle: cycle)
             } catch {
-                guard isCurrent(sessionID) else { return }
-                let message = (error as? AIError)?.errorDescription
-                    ?? (error as? ScreenCaptureError)?.errorDescription
-                    ?? "Something went wrong."
-                finish(.failed(message))
+                guard isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
+                if let failure = error as? PerceptionFailure {
+                    finish(.blocked(failure.localizedDescription))
+                    return
+                }
+                let failure = AIError.from(error)
+                if failure == .cancelled {
+                    suspend(reason: "the analysis was cancelled")
+                    return
+                }
+                finish(.failed(failure))
             }
         }
     }
 
     private func apply(
         _ analysis: ScreenAnalysis,
-        screen: CapturedScreen,
-        session live: inout TaskSession,
-        sessionID: UUID
+        display: DisplayInfo,
+        sessionID: UUID,
+        cycle: UUID
     ) {
         switch analysis.taskState {
         case .completed:
@@ -277,6 +350,7 @@ final class TaskCoordinator {
             finish(.blocked(analysis.message ?? analysis.screenSummary))
 
         case .needsAction:
+            guard var live = session else { return }
             guard analysis.isActionable(threshold: confidenceThreshold),
                   let step = analysis.nextStep
             else {
@@ -285,13 +359,9 @@ final class TaskCoordinator {
                 return
             }
 
-            let mapper = screen.coordinateMapper(
-                primaryDisplayHeight: displayManager.primaryDisplayHeight
-            )
             guard let presentation = GuidancePresentation.make(
                 analysis: analysis,
-                capture: screen,
-                mapper: mapper,
+                display: display,
                 cursorGlobalPoint: displayManager.cursorLocation
             ) else {
                 finish(.blocked("Curo could not place the next step on screen."))
@@ -307,6 +377,9 @@ final class TaskCoordinator {
                 interaction: step.interaction,
                 expectedEffect: step.expectedEffect
             )
+            // Commit only a new step, before callbacks. Terminal responses must
+            // never write an old session back after finish() has released it.
+            session = live
             currentTargetGlobalFrame = presentation.targetGlobalFrame
 
             #if DEBUG
@@ -315,8 +388,7 @@ final class TaskCoordinator {
             InteractionMetrics.shared.record(step.interaction)
             #endif
 
-            // Snapshotted first: os.Logger interpolation is an autoclosure, and
-            // an autoclosure cannot capture an `inout` parameter.
+            // Snapshot diagnostic values for the logging autoclosure.
             let taskTag = String(live.id.uuidString.prefix(8))
             let stepNumber = live.stepNumber
             let targetRect = NSStringFromRect(presentation.targetGlobalFrame)
@@ -327,29 +399,36 @@ final class TaskCoordinator {
                 """
                 task \(taskTag, privacy: .public) step \(stepNumber, privacy: .public) \
                 \(step.interaction.rawValue, privacy: .public) \
-                target "\(presentation.targetLabel, privacy: .private)" at \(targetRect, privacy: .public) \
+                target at \(targetRect, privacy: .public) \
                 confidence \(confidence, privacy: .public) in \(millis, privacy: .public)ms
                 """
             )
 
             onGuidance?(presentation)
+            guard isCurrent(sessionID, cycle: cycle) else { return }
             setState(.guiding)
+            guard isCurrent(sessionID, cycle: cycle) else { return }
             // A drag advances on release, everything else on press. Capturing at
             // mouse-down mid-drag would photograph an unfinished gesture.
             beginObserving(
                 sessionID: sessionID,
-                trigger: step.interaction == .drag ? .release : .press
+                cycle: cycle,
+                trigger: perception != nil || step.interaction == .drag ? .release : .press
             )
+            beginObservingScroll(sessionID: sessionID, cycle: cycle)
         }
     }
 
     // MARK: - Observing the user
 
-    private func beginObserving(sessionID: UUID, trigger: ClickObserver.Trigger) {
+    private func beginObserving(sessionID: UUID, cycle: UUID, trigger: ClickObserver.Trigger) {
         guard !clickObserver.isObserving else { return }
 
         clickObserver.start(trigger: trigger) { [weak self] appKitPoint in
-            guard let self, isCurrent(sessionID), state == .guiding else { return }
+            guard let self, isCurrent(sessionID, cycle: cycle), state == .guiding else { return }
+            // Focusing a text field must not advance a typing instruction.
+            // AX value changes will observe the user's actual edit.
+            if perception?.canObserveTyping == true, session?.steps.last?.interaction == .type { return }
 
             // Convert to the global CG space targets live in.
             let global = CGPoint(
@@ -373,59 +452,126 @@ final class TaskCoordinator {
         }
     }
 
+    /// Watches scroll gestures while guidance is up. Like clicks, scroll events
+    /// are observed copies and need no permission; nothing is synthesised.
+    private func beginObservingScroll(sessionID: UUID, cycle: UUID) {
+        guard observesScrolling, scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.userScrolled(sessionID: sessionID, cycle: cycle)
+            }
+        }
+    }
+
+    /// A scroll is not the step: it is recorded as nothing. Once the gesture
+    /// (momentum included) has stopped, the screen is looked at afresh so the
+    /// highlight follows the content instead of marking where it used to be.
+    private func userScrolled(sessionID: UUID, cycle: UUID) {
+        guard isCurrent(sessionID, cycle: cycle), state == .guiding else { return }
+        scrollSettle?.cancel()
+        scrollSettle = Task { [weak self] in
+            do { try await Task.sleep(for: Self.scrollQuiet) } catch { return }
+            guard let self, isCurrent(sessionID, cycle: cycle), state == .guiding else { return }
+            scrollSettle = nil
+            revalidate(reason: "the user scrolled")
+        }
+    }
+
+    private func stopObservingInput() {
+        clickObserver.stop()
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        scrollMonitor = nil
+        scrollSettle?.cancel()
+        scrollSettle = nil
+    }
+
     private func advanceAfterClick(sessionID: UUID) {
-        setState(.settling)
+        let cycle = replaceWork()
         // Stop listening while the next analysis runs, so clicks during the
         // request cannot queue up a second one.
-        clickObserver.stop()
+        stopObservingInput()
+        setState(.settling)
+        guard isCurrent(sessionID, cycle: cycle) else { return }
 
-        work?.cancel()
         work = Task { [weak self] in
-            guard let self else { return }
+            guard let self, isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
             // Let the interface redraw before looking at it. Capturing at the
             // instant of the click would photograph the *previous* screen.
-            try? await Task.sleep(for: settleDelay)
-            guard isCurrent(sessionID) else { return }
+            do {
+                if let perception { try await perception.waitForTransition() }
+                else { try await sleep(settleDelay) }
+            } catch {
+                guard isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
+                if let failure = error as? PerceptionFailure {
+                    finish(.blocked(failure.localizedDescription))
+                } else {
+                    let failure = AIError.from(error)
+                    if failure == .cancelled { suspend(reason: "observation was cancelled") }
+                    else { finish(.failed(failure)) }
+                }
+                return
+            }
+            guard isCurrent(sessionID, cycle: cycle), !Task.isCancelled else { return }
             analyse(sessionID: sessionID, isFirst: false)
         }
     }
 
     // MARK: - Ending
 
+    private var taskStartedAt: Double?
+
     private func finish(_ terminal: State) {
-        work?.cancel()
-        work = nil
-        clickObserver.stop()
+        if case .completed = terminal, let start = taskStartedAt {
+            LatencyMetrics.shared.record(.taskLifetime, since: start)
+            taskStartedAt = nil
+            LatencyMetrics.shared.reportIfEnabled()
+        }
+        perception?.stop()
+        let cycle = replaceWork()
+        let sessionID = session?.id
+        stopObservingInput()
         currentTargetGlobalFrame = nil
 
-        // A finished task gets a moment to say so; everything else withdraws at
-        // once. Giving up and succeeding should not look identical.
-        if case .completed = terminal, onCompleted?() == true {
-            let sessionID = session?.id
+        // Publish the terminal state before callbacks: completion is no longer
+        // resumable even while the existing bubble is saying "Done".
+        setState(terminal)
+        guard cycleID == cycle else { return }
+
+        let showsCompletion: Bool
+        if case .completed = terminal {
+            showsCompletion = onCompleted?() == true
+        } else {
+            showsCompletion = false
+        }
+        guard cycleID == cycle else { return }
+
+        if showsCompletion {
             work = Task { [weak self] in
-                try? await Task.sleep(for: CuroTheme.Motion.completionDwell)
-                guard let self, self.session?.id == sessionID else { return }
-                onGuidanceCleared?()
+                guard let self, cycleID == cycle, !Task.isCancelled else { return }
+                do { try await sleep(CuroTheme.Motion.completionDwell) }
+                catch { return }
+                guard cycleID == cycle, !Task.isCancelled,
+                      self.session?.id == sessionID else { return }
+                work = nil
                 releaseCompletedSession(sessionID)
+                onGuidanceCleared?()
             }
         } else {
+            if case .completed = terminal { releaseCompletedSession(sessionID) }
             onGuidanceCleared?()
-            if case .completed = terminal { releaseCompletedSession(session?.id) }
         }
 
-        setState(terminal)
-
         switch terminal {
-        case .completed(let why):
+        case .completed:
             Log.guidance.info(
                 """
-                task COMPLETED after \(self.session?.stepNumber ?? 0, privacy: .public) step(s):                 \(why, privacy: .private)
+                task COMPLETED after \(self.session?.stepNumber ?? 0, privacy: .public) step(s)
                 """
             )
         case .blocked:
             Log.guidance.info("task BLOCKED after \(self.session?.stepNumber ?? 0, privacy: .public) step(s)")
         case .failed(let why):
-            Log.guidance.error("task FAILED: \(why, privacy: .public)")
+            Log.guidance.error("task FAILED: \(why.errorDescription ?? "Something went wrong.", privacy: .public)")
         default:
             break
         }
@@ -448,10 +594,25 @@ final class TaskCoordinator {
         )
     }
 
-    /// True while `sessionID` is still the task in play.
-    ///
-    /// Checked after every `await`. A response from a cancelled or replaced task
-    /// is dropped rather than allowed to move guidance for a different goal.
+    /// Retire ownership before cancelling: a non-cooperative operation can
+    /// still return, but no longer has permission to publish state.
+    private func invalidateWork() {
+        cycleID = nil
+        work?.cancel()
+        work = nil
+    }
+
+    private func replaceWork() -> UUID {
+        invalidateWork()
+        let cycle = UUID()
+        cycleID = cycle
+        return cycle
+    }
+
+    private func isCurrent(_ sessionID: UUID, cycle: UUID) -> Bool {
+        isCurrent(sessionID) && cycleID == cycle
+    }
+
     private func isCurrent(_ sessionID: UUID) -> Bool {
         session?.id == sessionID
     }

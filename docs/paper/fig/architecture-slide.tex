@@ -1,0 +1,125 @@
+% Curo architecture — presentation version.
+%
+% 13.33 x 7.5 in (16:9), drops straight into Keynote or PowerPoint at full
+% bleed. Same structure as the paper figure, laid out left-to-right because a
+% slide is wide where a column is tall, and carrying far less fine print.
+%
+% Build:  tectonic -X compile architecture-slide.tex
+%
+% One accent only, following CuroTheme.Colors.accent (.controlAccentColor,
+% macOS system blue). The accent is reserved for the places where control is
+% constrained -- the pause gates and the barred return path -- so colour means
+% something rather than decorating.
+%
+% Grid: five 48mm columns on 66mm centres (37, 103, 169, 235, 301), 18mm
+% between cards, 13mm side margins.
+
+\documentclass[border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+
+\definecolor{accent}{RGB}{0,122,255}
+\definecolor{ink}{RGB}{28,28,30}
+\definecolor{mute}{RGB}{142,142,147}
+
+\begin{document}
+\begin{tikzpicture}[
+  x=1mm,y=1mm,
+  font=\normalsize,
+  >={Stealth[length=8pt,width=5.5pt]},
+  card/.style   = {draw=mute!60,rounded corners=2.5pt,align=center,
+                   inner sep=4pt,fill=white,text=ink,line width=0.6pt},
+  chan/.style   = {card,text width=42mm,minimum height=17mm},
+  stack/.style  = {card,text width=42mm,minimum height=74mm},
+  item/.style   = {draw=mute!45,rounded corners=2.2pt,align=center,
+                   font=\small,inner sep=3.4pt,fill=black!3,text=ink,
+                   text width=36mm,line width=0.4pt},
+  pick/.style   = {item,draw=accent,fill=accent!8},
+  screen/.style = {draw=mute!70,dashed,rounded corners=2.5pt,align=center,
+                   inner sep=4pt,text width=40mm,minimum height=42mm,
+                   fill=black!3,text=ink,line width=0.7pt},
+  tag/.style    = {font=\small\itshape,text=mute},
+  note/.style   = {font=\footnotesize\itshape,text=mute,align=center},
+  flow/.style   = {->,line width=1pt,ink!70},
+  gate/.style   = {circle,draw=accent,fill=accent,text=white,
+                   font=\small\bfseries,inner sep=1pt,minimum size=6.4mm},
+]
+
+% ----------------------------------------------------------------- canvas
+\fill[white] (0,0) rectangle (338.67,190.5);
+
+% ----------------------------------------------------------------- screen
+\node[screen] (screen) at (37,120) {\textbf{\large The user's screen}\\[3pt]
+  \small any application};
+
+% ------------------------------------------------------- system: 3 reads
+\node[chan] (ax)   at (103,153) {\textbf{Accessibility}\\[2pt]\small bounded tree, read-only};
+\node[chan] (live) at (103,120) {\textbf{Local stream}\\[2pt]\small $64\times40$ grid, never sent};
+\node[chan] (cap)  at (103,87)  {\textbf{Screen capture}\\[2pt]\small vision fallback only};
+\node[tag,anchor=south] at (103,172) {system \textemdash{} three read-only channels};
+
+% ------------------------------------------------------------ perception
+\node[stack] (per) at (169,120) {};
+\node[anchor=north] at (169,151) {\textbf{PerceptionEngine}};
+\node[item] at (169,138) {ComputerState};
+\node[item] at (169,127) {StateChangeDetector};
+\node[item] at (169,116) {GuidancePlanCache};
+\node[note,anchor=north,text width=40mm] at (169,107)
+  {verifies every transition;\\refuses to advance\\on unverified evidence};
+\node[tag,anchor=south] at (169,160) {perception};
+
+% ------------------------------------------------------------- reasoning
+\node[stack] (rea) at (235,120) {};
+\node[anchor=north] at (235,151) {\textbf{\texttt{AIClient}}};
+\node[pick] at (235,138) {OpenAIClient\\\scriptsize selected};
+\node[item,dash pattern=on 2.5pt off 2pt] at (235,123)
+  {GeminiClient\\\scriptsize compiled, not selected};
+\node[note,anchor=north,text width=40mm] at (235,112)
+  {structured output,\\\texttt{store: false}};
+\node[tag,anchor=south west] at (214,160) {reasoning};
+
+% ---------------------------------------------------------- presentation
+\node[stack] (pre) at (301,120) {};
+\node[anchor=north] at (301,151) {\textbf{Overlay}};
+\node[item] at (301,138) {TaskCoordinator};
+\node[item] at (301,127) {GuidancePresentation};
+\node[note,anchor=north,text width=40mm] at (301,118)
+  {a pointer and a sentence\\drawn on the screen};
+\node[tag,anchor=south] at (301,160) {presentation};
+
+% ------------------------------------------------------------------ flows
+\draw[flow] (screen.east) -- (ax.west);
+\draw[flow] (screen.east) -- (live.west);
+\draw[flow] (screen.east) -- (cap.west);
+\draw[flow] (ax.east)   -- ($(per.west)+(0,22)$);
+\draw[flow] (live.east) -- (per.west);
+\draw[flow] (cap.east)  -- ($(per.west)+(0,-22)$);
+\draw[flow] (per.east) -- (rea.west);
+\draw[flow] (rea.east) -- (pre.west);
+
+% --------------------------------------------------- outbound, and the gates
+\draw[flow] (252,157) -- (252,178);
+\node[gate] at (252,167) {G};
+\node[note,anchor=south,font=\small\ttfamily] at (252,180) {api.openai.com};
+\node[gate] at ($(screen.east)!0.5!(live.west)$) {G};
+
+% ------------------------------------------- the absence that is the point
+\draw[line width=1.6pt,accent!35,dash pattern=on 5pt off 3.5pt,rounded corners=5pt]
+  (301,83) -- (301,52) -- (37,52) -- (37,99);
+\draw[line width=3pt,accent] (156,45) -- (170,59);
+\draw[line width=3pt,accent] (156,59) -- (170,45);
+\node[anchor=west,text=accent,font=\LARGE\bfseries,fill=white,
+      inner xsep=5pt,inner ysep=3pt] at (178,52) {no actuation path};
+\node[anchor=west,text=mute,font=\normalsize] at (178,40)
+  {Curo guides. The user performs every action \textemdash{} by hand.};
+
+% ------------------------------------------------------------- the legend
+\node[anchor=west,text=mute,font=\footnotesize] at (37,24)
+  {\textbf{\textcolor{accent}{G}} \;=\; pause gate \textemdash{} checked before
+   capture and before every transmission, including retries};
+
+\end{tikzpicture}
+\end{document}

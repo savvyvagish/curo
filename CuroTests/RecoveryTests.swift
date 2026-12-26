@@ -321,11 +321,11 @@ struct RecoveryPromptTests {
         let outcome = try #require(properties["previous_outcome"] as? [String: Any])
 
         #expect((outcome["type"] as? [String])?.contains("null") == true)
-        // OpenAI needs "null" among the enum values too, not only in the type.
-        let values = try #require(outcome["enum"] as? [String])
-        #expect(values.contains("as_expected"))
-        #expect(values.contains("unexpected"))
-        #expect(values.contains("null"))
+        // JSON null must be permitted, not the literal string "null".
+        let values = try #require(outcome["enum"] as? [Any])
+        #expect(values.compactMap { $0 as? String } == ["as_expected", "unexpected"])
+        #expect(values.count == 3)
+        #expect(values.last is NSNull)
         #expect((json?["required"] as? [String])?.contains("previous_outcome") == true)
     }
 

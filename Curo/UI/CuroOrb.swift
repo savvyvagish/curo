@@ -12,9 +12,8 @@ import SwiftUI
 /// Three forms were drawn and compared at both sizes, on light and dark. A
 /// luminous orb with a white-hot core read as a generic AI motif. A fluid,
 /// visibly churning orb looked good large and became an indistinct smudge at
-/// 16pt. What survived both sizes was the quietest option: a small dimensional
-/// bead with a soft top highlight and a restrained glow — form and weight,
-/// without announcing itself.
+/// 16pt. What survived both sizes was the quietest option: a small bead. On
+/// Liquid Glass it is now flat, without the highlight and glow it once had.
 ///
 /// The life is in the motion, not the shape. The bead breathes while it waits,
 /// and its interior drifts only while it is actually thinking, at the one size
@@ -70,7 +69,6 @@ struct CuroOrb: View {
             if mode.isFlowing && !reduceMotion {
                 interior
             }
-            rim
             if mode == .completed {
                 Image(systemName: "checkmark")
                     .font(.system(size: size * 0.44, weight: .bold))
@@ -80,29 +78,17 @@ struct CuroOrb: View {
         }
         .frame(width: size, height: size)
         .scaleEffect(breath)
-        .shadow(color: CuroTheme.Palette.accent.opacity(0.38),
-                radius: size * CuroTheme.Orb.glowRatio, y: size * 0.05)
-        .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
         .animation(reduceMotion ? nil : CuroTheme.Motion.standard, value: mode)
         .onAppear(perform: start)
         .accessibilityElement()
         .accessibilityLabel(mode.accessibilityDescription)
     }
 
-    /// The body: a soft vertical gradient, lighter at the top, so it reads as a
-    /// small object catching light rather than a flat dot.
+    /// The body: a flat disc of the system accent, the way macOS draws its own
+    /// status glyphs. On Liquid Glass, the gradient, top highlight, rim and
+    /// accent glow it used to carry read as skeuomorphic and dated.
     private var bead: some View {
-        Circle()
-            .fill(LinearGradient(
-                colors: [CuroTheme.Palette.accent.opacity(0.95),
-                         CuroTheme.Palette.accent.opacity(0.70)],
-                startPoint: .top, endPoint: .bottom))
-            .overlay(
-                Circle()
-                    .fill(LinearGradient(
-                        colors: [.white.opacity(0.55), .clear],
-                        startPoint: .top, endPoint: .center))
-                    .padding(size * 0.06))
+        Circle().fill(CuroTheme.Palette.accent)
     }
 
     /// Two soft masses drifting inside the bead at unrelated rates, so the
@@ -129,10 +115,6 @@ struct CuroOrb: View {
                 .blur(radius: size * 0.12)
         }
         .clipShape(Circle())
-    }
-
-    private var rim: some View {
-        Circle().strokeBorder(.white.opacity(0.28), lineWidth: max(0.6, size * 0.035))
     }
 
     /// A slow swell, and only in the states where Curo is actually doing or

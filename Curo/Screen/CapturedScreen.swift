@@ -24,7 +24,11 @@ struct CapturedScreen {
     /// whether a capture still reflects the screen.
     let capturedAt: Date
 
-    init(image: CGImage, display: DisplayInfo, capturedAt: Date) {
+    /// Invalidated by pause or screen unavailability; never serialized.
+    let privacyGeneration: UUID?
+
+    init(image: CGImage, display: DisplayInfo, capturedAt: Date, privacyGeneration: UUID? = nil) {
+        self.privacyGeneration = privacyGeneration
         self.image = image
         self.display = display
         self.capturedAt = capturedAt

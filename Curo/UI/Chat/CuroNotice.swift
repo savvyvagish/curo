@@ -96,9 +96,9 @@ struct CuroNoticeView: View {
 
             if let action = notice.action {
                 Button(action.title) { onAction(action) }
-                    .buttonStyle(.link)
-                    .font(CuroTheme.Typography.caption)
-                    .padding(.top, 2)
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

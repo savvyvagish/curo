@@ -35,3 +35,6 @@ gemini-api-key
 openai-api-key
 *-api-key
 *.apikey
+
+# Icon Composer build output
+build-icon-composer/

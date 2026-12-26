@@ -1,0 +1,1349 @@
+%% Curo: conference paper source.
+%% Target: IEEEtran, conference option, two columns, strict 10 pages
+%% including references.
+%%
+%% Build:  pdflatex curo && pdflatex curo
+%% (No bibtex pass is required: the reference list is a thebibliography
+%%  environment so the document compiles with pdflatex alone. curo.bib is
+%%  provided alongside for anyone who prefers \bibliography{curo}.)
+%%
+%% Placeholders that must be resolved before submission are marked
+%% [VERIFY] in comments and collected in VERIFICATION.md.
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{amsmath}
+
+%% Bibliography source.
+%%   \usebibtexfalse (default) -- inline thebibliography; builds with pdflatex
+%%                                alone, no IEEEtran.bst needed, and a bibtex
+%%                                pass is a harmless no-op.
+%%   \usebibtextrue           -- read curo.bib via bibtex + IEEEtran.bst.
+%%                                Requires the ieeetran package installed.
+%%                                Build: pdflatex, bibtex, pdflatex, pdflatex.
+\newif\ifusebibtex
+\usebibtexfalse
+
+%% Figure placeholder: renders the real asset once it exists, and a labelled
+%% box naming the expected file until then, so the document always compiles.
+\newcommand{\curofig}[2]{%
+  \IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}{%
+    \setlength{\fboxsep}{6pt}%
+    \fbox{\parbox[c][0.30\linewidth][c]{0.92\linewidth}{%
+      \centering\footnotesize\ttfamily #1\par\vspace{3pt}%
+      \rmfamily\itshape #2}}}}
+
+\begin{document}
+
+\title{Guide, Don't Act: Architecture and Measurement\\of a Non-Actuating Desktop Guidance Assistant}
+
+\author{%
+\IEEEauthorblockN{Vagish Shandilya}
+\IEEEauthorblockA{%
+\textit{[VERIFY: department]}\\
+\textit{[VERIFY: institution]}\\
+\textit{[VERIFY: city, country]}\\
+quintalmind@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Curo is a macOS utility that reads the user's screen, reasons about their
+stated goal with a multimodal language model, and points at the control they
+should operate next --- without ever clicking, typing, or driving an
+application itself. This paper describes the architecture that follows from
+treating non-actuation as a hard constraint rather than an unimplemented
+feature. Perception is hybrid: a bounded read-only Accessibility snapshot is
+primary, a 320-pixel-wide local luminance stream supplies change detection,
+and a full-resolution screenshot reaches the model only when the semantic tree
+is inadequate. Because the system cannot verify an action by performing it,
+every transition must be established by observation, and the control loop
+refuses to advance on unverified evidence. A conditional local fast path
+publishes a pre-planned step without a model round trip when nine independent
+preconditions hold at once. Three invariants --- no input synthesis, no screen
+data while paused, no retrievable server-side storage --- are enforced
+mechanically, including by a static sweep of the application sources for
+actuation APIs. On a synthetic fixture driven by an instant injected planner,
+the local orchestration cost of four guidance turns fell from 5{,}039\,ms to
+959\,ms, follow-ups from ${\approx}1.40$\,s to ${\approx}52$\,ms; this measures
+the orchestrator, not user-perceived latency. The single end-to-end trial
+against a real application failed: 22.43\,s to first guidance, one step, and a
+blocked state after 167.28\,s, with the fast path never engaging because that
+application's Accessibility tree was inadequate. We report no task-success
+rate, and the 415-test suite verifies boundary policy rather than live
+correctness.
+\end{abstract}
+
+\section{Introduction}
+
+A growing class of systems lets a language model operate a computer on the
+user's behalf. Web agents navigate pages and submit forms
+\cite{deng2023mind2web,zhou2024webarena,zheng2024seeact}, desktop and mobile
+agents click and type into real operating systems
+\cite{xie2024osworld,zhang2024ufo,rawles2023aitw}, and commercial
+computer-use models now ship this capability directly
+\cite{anthropic2024cu}. The engineering question such systems answer is how
+to make a model's intent reach a real interface accurately enough to be
+useful.
+
+Curo answers a different question. It observes the screen and the user's
+goal, decides what should happen next, and then draws a pointer and a sentence
+on top of the user's own display --- and stops. The user performs every
+action. There is no execution path from any decision Curo makes to a mouse
+event, a keystroke, an Accessibility action, or an automation helper, and the
+project treats the absence of that path as a property to be enforced rather
+than a milestone not yet reached.
+
+This is not merely a product stance; it changes the engineering problem in
+three specific ways, and those changes are what this paper is about.
+
+First, \emph{verification becomes observational}. An agent that clicks a
+button knows it clicked. Curo knows only that it asked a human to click, and
+that something may subsequently have changed on screen. Every transition the
+system believes in has to be established from evidence it did not create, by
+a component that must distinguish ``the screen settled'' from ``the action
+succeeded'' --- two conditions that an actuating agent can afford to conflate
+and this one cannot.
+
+Second, \emph{latency is fully exposed}. An automated agent's round trip
+overlaps with no human. Curo's user is standing at an overlay waiting to be
+told what to do, so every millisecond between their action and the next
+instruction is time they spend looking at a screen with nothing on it. That
+pressure is what motivates the conditional local fast path described in
+Section~\ref{sec:fastpath}, and it is also what makes the fast path's measured
+limitations worth reporting honestly.
+
+Third, \emph{the trust surface is unusual}. The system holds screen-recording
+and Accessibility permissions, reads window titles and control labels, and
+transmits screenshots to a third-party API --- but it holds no authority to
+change anything. That asymmetry is only meaningful if it is enforced, so the
+project enforces it with a static source sweep rather than a convention.
+
+\subsection{Contributions}
+
+\begin{enumerate}
+\item A hybrid perception architecture in which a bounded read-only
+Accessibility snapshot is primary, local low-resolution pixel sampling
+supplies change detection, and full-resolution vision is a fallback --- with
+an explicit evidence discipline that treats quiet time as a debounce and never
+as proof of success (Sections~\ref{sec:arch} and~\ref{sec:loop}).
+
+\item A conditional local continuation mechanism that eliminates model round
+trips for pre-planned steps, together with the full conjunction of nine
+preconditions required to take it and a measurement of the circumstances under
+which it does not engage (Section~\ref{sec:fastpath}).
+
+\item Mechanically enforced system invariants, including a comment-stripping
+static sweep of every application source file for actuation APIs, and a
+generation-token privacy gate applied at capture and transmission boundaries
+(Section~\ref{sec:invariants}).
+
+\item A measurement study that is partitioned by what it actually covers, and
+whose principal real-world result is a failure (Section~\ref{sec:measurement}).
+We state plainly that no task-success rate exists for this system.
+\end{enumerate}
+
+\subsection{What this paper does not claim}
+
+No user study, no graded localisation accuracy, and no completed end-to-end
+task. The before/after latency figures come from a fixture whose planner
+returns instantly, so they quantify the system's own orchestration and nothing
+else. One trial against a real third-party application was run; it failed, and
+Section~\ref{sec:livetrial} reports it in full rather than in summary. A
+ten-case provider benchmark harness exists but its verdicts are assigned by a
+human rater and none have been recorded, so no provider comparison is offered.
+
+\section{The Non-Actuation Constraint}
+\label{sec:nonact}
+
+Curo's governing rule is that the system guides and the user acts. Stated
+operationally: no code path in the application target may synthesise input,
+perform an Accessibility action, set an Accessibility attribute, move the
+cursor, or invoke an external automation mechanism.
+
+The rule is narrower than ``read-only''. Curo reads the screen aggressively
+and transmits parts of it. What it never does is write to the user's
+interface. The distinction matters because the two are often bundled together
+in discussions of agent safety, and they have different costs: reading is a
+privacy question, writing is an authority question, and this system accepts
+the first in order to avoid the second.
+
+\subsection{What the constraint buys}
+
+Several categories of failure simply do not arise. There is no
+agent-caused state to recover from, so the system needs no undo model and no
+reasoning about partially completed action sequences --- a recurring
+difficulty for agents operating real environments \cite{xie2024osworld}. There
+is no divergence between what the agent believes it did and what the
+application received. Permission scope stays small: Screen Recording and,
+optionally, Accessibility, both read-only, with no scripting entitlement and
+no subprocess execution. And the user's own judgement remains in the loop at
+every step by construction rather than by a confirmation dialog, which is the
+arrangement mixed-initiative interface design has long argued for
+\cite{horvitz1999mixed,amershi2019guidelines}.
+
+\subsection{What the constraint costs}
+
+The costs are the subject of most of this paper. Observation-only
+verification is weaker than action-based verification and sometimes
+inconclusive, which forces a three-valued evidence model
+(Section~\ref{sec:verification}). Model latency is on the user's critical
+path. And a guidance instruction must be legible to a person, which rules out
+the compact action representations an executing agent can use: ``drag the fill
+handle from A1 to A20'' has to be one instruction with two visible anchors,
+not nineteen cell writes.
+
+\subsection{Mechanical enforcement}
+\label{sec:sweep}
+
+The constraint is checked by a test that reads every Swift file in the
+application target and asserts that none contains a use of a banned API:
+\texttt{CGEvent(}, \texttt{CGEvent.post}, \texttt{.post(tap:},
+\texttt{CGWarpMouseCursorPosition(},
+\texttt{CGDisplayMoveCursorToPoint(},
+\texttt{AXUIElementPerformAction},
+\texttt{AXUIElementSetAttributeValue}, \texttt{NSAppleScript(},
+\texttt{NSAppleEventDescriptor(}, \texttt{accessibilityPerformPress}, and
+\texttt{performAction(}. A companion test rejects \texttt{osascript},
+\texttt{Process()}, and \texttt{ScriptingBridge}.
+
+One detail of this test is worth reporting because it is a general hazard for
+invariant checks expressed over source text. The clearest way to document the
+rule in code is a comment naming the forbidden APIs --- and the architecture
+does exactly that in several files. A naive substring scan therefore fails on
+its own documentation. The sweep strips line and block comments before
+matching, tracking multi-line comment state, so the rule can be both
+documented and enforced in the same file. The banned list targets
+\emph{calls} (an API name followed by an opening parenthesis or a member
+access) rather than bare identifiers, for the same reason.
+
+This is verification of a structural property, not of behaviour. It cannot
+prove that no dynamic mechanism could reach actuation; it proves that the
+checked call forms do not appear in compiled application sources.
+Accessibility \emph{action names} are read and carried as data in the
+semantic snapshot, and the planner's instructions name them as data
+explicitly, which is precisely why \texttt{AXUIElementPerformAction} being
+absent is the load-bearing assertion.
+
+\section{Architecture}
+\label{sec:arch}
+
+\begin{figure}[!t]
+\centering
+\curofig{fig/architecture.pdf}{Layered architecture with privacy gates.}
+\caption{Layering, and the boundaries at which screen access is gated.
+\textbf{G} marks a \texttt{PauseController} gate carrying the generation token
+that retires late results; it is checked before capture and before every
+transmission, including retries. The three system-layer channels are read-only.
+The barred path on the left is the non-actuation constraint of
+Section~\ref{sec:nonact}: the user performs every action, and nothing returns
+from the presentation layer to the screen.}
+\label{fig:arch}
+\end{figure}
+
+Fig.~\ref{fig:arch} shows the layering. The application is a menu-bar-only
+utility with no Dock presence, built in
+Swift 6 language mode with \texttt{SWIFT\_DEFAULT\_ACTOR\_ISOLATION} set to
+\texttt{MainActor}. Everything is main-actor isolated unless it declares
+otherwise, so UI types carry no isolation annotations and the two genuinely
+concurrent sites --- the logging facade and the Carbon hot-key callback --- are
+marked \texttt{nonisolated} explicitly. A single composition root wires the
+object graph; there are no singletons in the application layer, and the shared
+privacy gate is injected rather than global. The deployment target is
+macOS~27.0.
+
+\subsection{The coordinate contract}
+
+Pointing at the wrong place is this system's characteristic failure, and most
+of the ways to do it are coordinate-space confusions that manifest only on a
+second display or only on a non-Retina panel. The architecture therefore names
+four spaces explicitly (Table~\ref{tab:coords}) and routes every conversion
+through one value type, \texttt{CoordinateMapper}, which depends on no live
+display and is therefore testable against display arrangements the development
+machine does not physically have.
+
+\begin{table}[!t]
+\caption{The four coordinate spaces, kept explicitly distinct}
+\label{tab:coords}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.22\columnwidth}|p{0.18\columnwidth}|p{0.40\columnwidth}|}
+\hline
+\textbf{Space} & \textbf{Origin / axis} & \textbf{Where it comes from}\\
+\hline
+Image pixels & top-left, $Y$ down & The captured image. A $2\times$ display
+yields an image twice the display's point size.\\
+\hline
+Display-local points & top-left of \emph{that} display, $Y$ down & Overlay
+window interior; identical to SwiftUI's space inside that window.\\
+\hline
+Global CG points & top-left of \emph{primary} display, $Y$ down &
+\texttt{CGDisplayBounds}, ScreenCaptureKit, Accessibility frames. Origins may
+be negative.\\
+\hline
+Global AppKit points & bottom-left of primary display, $Y$ \emph{up} &
+\texttt{NSScreen.frame}, \texttt{NSEvent.mouseLocation}, window positioning.\\
+\hline
+\end{tabular}
+\end{table}
+
+Two decisions in this layer are load-bearing. Scale is derived from the
+image that actually arrived ($\mathit{pixels}/\mathit{point}$ computed per
+axis from image size over display bounds) rather than from the display's
+advertised backing factor, so a capture configured at an unexpected resolution
+cannot silently corrupt the mapping. And rectangle flips between CG and AppKit
+space account for the rectangle's own height, because the origin corner
+changes from top-left to bottom-left --- flipping only the origin displaces a
+rectangle by a full height, which is a bug that looks correct for square
+targets.
+
+Above the mapper sits a single internal representation, \texttt{ScreenTarget},
+carrying \texttt{normalizedBounds}: a rectangle with all components in
+$[0,1]$, $x$ first, origin top-left, $Y$ downward. Each provider adapter
+normalises into this contract inside its own file, so no vendor convention
+reaches shared code. The two native formats genuinely differ --- Gemini is
+asked for \texttt{box\_2d} as \texttt{[ymin, xmin, ymax, xmax]} integers over
+$0\ldots1000$, because that is what the model is trained to emit, while the
+OpenAI schema requests Curo's contract directly as $x$/$y$/width/height
+fractions --- and both are decoded before they reach any shared type. A
+validating constructor rejects inverted or zero-area rectangles outright,
+returning no target rather than a wrong one, and clamps slight overhang past
+an image edge, which is a rounding artefact rather than a wrong answer.
+
+Normalisation turns out to pay off in a way not originally intended. The
+Accessibility path has no image: it normalises element frames against display
+\emph{point} bounds, and the presentation layer multiplies back out by the
+same point bounds. Because the contract is a fraction rather than a pixel
+count, the identical type and the identical conversion serve both the
+pixel-space vision path and the point-space semantic path without a
+unit conversion anywhere between them.
+
+\subsection{Capture and encoding}
+
+\texttt{ScreenCaptureService} captures the whole display under the pointer
+through ScreenCaptureKit \cite{apple2024sck} at native BGRA resolution,
+excluding Curo's own windows and omitting the cursor. It does not crop,
+redact, or capture only the region of interest; this is stated plainly in the
+privacy documentation rather than implied away.
+
+Encoding is lossless PNG at native resolution. The reasoning is specific to
+the content: screenshots are flat colour and sharp text, which is the material
+JPEG damages most, and its artefacts land hardest on small UI affordances ---
+the very things the model is being asked to localise. No downscaling is
+applied, so nothing distorts the coordinate relationship between the image the
+model saw and the screen the user is looking at. The per-provider request
+ceiling (20\,MB for Gemini, 512\,MB for OpenAI) is injected into the shared
+encoder rather than hardcoded, because baking one vendor's limit into shared
+code would silently misjudge the other.
+
+Image detail is left at \texttt{auto}, which on the configured model preserves
+the screenshot's dimensions; the cheaper setting would downscale to
+$512\times512$. The stated priority is localisation accuracy over cost, on the
+grounds that a cheaper request pointing at the wrong control is worth nothing.
+
+\subsection{The semantic snapshot}
+
+\texttt{AccessibilityProvider} performs a bounded, read-only traversal of the
+frontmost \emph{external} application's focused window, producing a
+\texttt{ComputerState}: application name, process identifier, window title, a
+sanitised URL when exposed, and a flat element list carrying a
+snapshot-local identifier, parent identifier, role, name, frame, and the
+enabled/focused/selected flags, plus up to twelve available action names as
+data.
+
+Every dimension of the walk is bounded, because an unbounded one on a browser
+would be both slow and useless: at most 160 nodes are visited from a queue
+capped at 200, to a depth of 12, taking at most 40 children per parent, inside
+a 200\,ms wall-clock budget and a 50\,ms per-call messaging timeout. Element
+names truncate at 200 characters and at most twelve action names are retained.
+Secure-field subtrees are skipped entirely and mark the tree incomplete,
+editable field values are never requested at all, and URLs have their user,
+password, query and fragment components removed before the snapshot is built.
+
+Three properties of this component deserve emphasis.
+
+\textit{Incompleteness is first-class.} A node budget exhausted, a child list
+truncated at 40, a depth cut-off, a missing focused window, or a skipped
+secure field all set a \texttt{truncated} flag that propagates into the
+prompt and into local verification. The system can therefore distinguish ``the
+element is absent'' from ``the element was not looked at'', which is the
+difference between evidence of a change and ignorance of one.
+
+\textit{Curo's own panel does not displace the user's target.} The frontmost
+application is Curo whenever its command panel has focus, so the provider
+retains the last external application and reads that instead --- otherwise
+every snapshot taken while the user was typing a goal would describe Curo.
+
+\textit{Attribute reads are batched per node.} Nine common attributes are
+fetched in one \texttt{AXUIElementCopyMultipleAttributeValues} call.
+\texttt{AXValue} is deliberately excluded from the batch: batching it would
+read editable field contents, so static text still goes through the
+individually guarded read and text-field values are never requested at all.
+
+Change notification uses an \texttt{AXObserver}
+\cite{apple2024axobserver} registered on the application root, the focused
+window, and the focused element, for eleven notifications including
+\texttt{AXValueChanged}, \texttt{AXLayoutChanged} and \texttt{AXLoadComplete}.
+Observers are re-registered after each bounded refresh, because the focused
+window and element may have changed and notifications do not universally
+bubble to the application element. Registration failures for unsupported
+notifications are tolerated individually.
+
+\subsection{Local visual observation}
+
+While a task is active, \texttt{LiveScreenObserver} runs a ScreenCaptureKit
+stream at 320 pixels wide, aspect preserved, 5\,fps, queue depth~3, cursor
+hidden, with Curo's own windows excluded. From each complete frame it derives
+a $64\times40$ grid of per-cell brightness, approximated as $(B + 2G + R)/4$
+from the BGRA bytes --- a green-weighted approximation, not perceptual luma.
+Nothing else survives the frame callback: no pixel buffer is retained, and no
+stream frame is transmitted or written to disk.
+
+A frame is treated as changed when more than $0.8\%$ of the 2{,}560 cells
+differ from the baseline by more than 12 levels --- that is, at least 21
+cells. The baseline is replaced only when a change is detected or when none
+exists yet, rather than on every frame, so slow cumulative drift eventually
+registers instead of being erased frame by frame. Blank and suspended frame
+statuses, and stream errors, are reported as \emph{not a trustworthy
+observation} rather than as absence of change; the optional stream never
+triggers a permission prompt, so a missing grant leaves the visual channel
+simply unavailable.
+
+This channel exists to catch what Accessibility misses --- canvas-rendered
+content, animation, applications that omit notifications. It is deliberately
+too coarse to read: at 320 pixels wide and 2{,}560 samples it cannot recover
+text, and the documentation states as a limitation that small visual changes
+may evade it.
+
+\subsection{Provider abstraction and structured output}
+
+All reasoning goes through one \texttt{AIClient} protocol with two adapters.
+The OpenAI adapter uses the Responses endpoint with structured output via
+\texttt{text.format} and \texttt{strict: true} \cite{openai2024structured},
+so the reply is schema-constrained rather than merely requested; the Gemini
+adapter uses that provider's Interactions endpoint and
+\texttt{response\_format.schema}. Both are plain JSON over
+\texttt{URLSession} with no SDK dependency. In the shipped configuration the
+composition root selects OpenAI; the Gemini adapter remains compiled and is
+exercised by the debug benchmark, so the dual-provider property is an
+abstraction claim, not a claim about a deployed comparison.
+
+Two request-discipline decisions are worth stating. Requests set
+\texttt{store: false}, which disables retrievable server-side response storage
+but, as the project's own privacy audit records, does not disable abuse
+monitoring, account-level retention, or prompt-cache retention
+\cite{openai2024yourdata}. And a constant, content-free prompt cache key
+groups Curo's requests for caching without encoding anything about the user,
+the goal, or the screen.
+
+A retry policy permits at most one repeat, and only for a dropped connection,
+a timeout, or a transient 5xx. Authentication and malformed-request failures
+are not retried because a second identical attempt re-buys a certain failure;
+429 is excluded because retrying a rate limit immediately is what produces
+one. Each attempt is a full-resolution screenshot upload, so the cost of a
+retry is not merely latency.
+
+One finding here is reported because it generalises. An earlier version used
+the shared \texttt{URLSession}, whose default on-disk cache wrote complete API
+replies --- including model-generated prose describing the user's screen ---
+into \texttt{\textasciitilde/Library/Caches/}, where they survived quit and
+relaunch. The application never wrote that file; Foundation did, so the leak
+was invisible to every source-level review and was found only by inspecting a
+running build's filesystem. The fix is an ephemeral session with cache, cookie
+and credential stores disabled, a test asserting no client defaults to the
+shared session, and a startup purge of legacy cache files. A privacy property
+mediated by a framework default must be verified against the filesystem, not
+against the code.
+
+\section{The Guidance Loop}
+\label{sec:loop}
+
+\begin{figure}[!t]
+\centering
+\curofig{fig/loop-states.pdf}{State machine of one guided task.}
+\caption{The guidance loop. The three terminal states are reachable only from
+\texttt{analysing}: neither a click landing inside a target nor a stabilisation
+timeout can produce \texttt{completed}. \texttt{suspend} --- lock, sleep, or a
+display change --- returns to \texttt{idle} while retaining the session, so the
+goal survives; \texttt{cancel} discards it.}
+\label{fig:loop}
+\end{figure}
+
+\texttt{TaskCoordinator} runs a five-state loop (Fig.~\ref{fig:loop}). The
+structurally important property is where \texttt{completed} can come from: a
+click landing inside a target is recorded but proves nothing, and the only
+transition into \texttt{completed} is an analysis that reports it. A timeout
+never upgrades an unchanged screen into a successful transition; it raises a
+distinct failure that surfaces as \texttt{blocked} with a retry affordance.
+
+Failure and completion are handled asymmetrically, which is a deliberate
+product decision with a lifetime consequence. A failed or blocked step retains
+the session --- its identifier, goal, step history, and the expectation it was
+verifying --- because a timeout or a misread screen does not change what the
+user asked for, and making them retype it would be the system forgetting the
+one thing it was told. Completion releases the session, because the goal and
+step text are the user's own words about their own screen and there is nothing
+left to resume.
+
+\subsection{Stabilisation: debounce, not proof}
+
+After an observed action, \texttt{PerceptionEngine} must decide when the
+interface has finished changing. The mechanism is a
+\texttt{StateChangeDetector} holding a monotonically increasing revision
+counter, the timestamp of the last observed change, and a busy flag. Its
+readiness predicate requires that the screen is not busy, that the revision
+has advanced past the baseline captured when guidance was published, and that
+at least 800\,ms of quiet has elapsed since the last change.
+
+Three design points follow from treating this as a debounce rather than a
+success signal. Accessibility events wake the wait immediately rather than
+being polled, so the 800\,ms is quiet time after the last change and not a
+fixed delay. For applications that omit notifications, a bounded 1\,Hz
+refresh is the fallback; timers evaluate predicates and never issue model
+requests. And an unchanged screen times out after 12\,s and raises an error,
+rather than being forwarded to the model as though a transition had occurred.
+Busy indicators --- an \texttt{AXElementBusy} attribute or a progress
+indicator role anywhere in the snapshot --- suppress readiness outright.
+
+Visual-only changes are coalesced rather than forcing a traversal per video
+frame: a pixel change marks the snapshot stale, and the full Accessibility
+walk happens at quiet time or at the bounded fallback refresh. Accessibility
+events remain immediate.
+
+\subsection{Verification}
+\label{sec:verification}
+
+When the planner supplies an \texttt{expectedRole} and
+\texttt{expectedName}, those name the element that should \emph{result} from
+the action, not the control the user is about to operate. The local predicate
+is three-valued, and that is the point: \texttt{true} when a matching enabled
+element is present; \texttt{false} when it is absent from a complete tree; and
+\emph{unknown} when it is absent from a truncated one. Absence from a partial
+tree is not evidence of disappearance.
+
+Two gates then apply. A turn following a guided action cannot proceed unless
+the model reports an outcome at all; a null or unrecognised
+\texttt{previousOutcome} after a previous action yields \texttt{blocked}
+rather than a new step. And a model claim of \texttt{as\_expected} is rejected
+when the local predicate says \texttt{false} --- the system refuses to accept
+a success report that contradicts its own observation.
+
+The two reasoning paths handle the ``insufficient evidence'' case
+differently, and the difference is worth recording. On the semantic path, an
+explicit \texttt{unverified} outcome is detected on the wire value and raises
+a transition failure. On the vision path, the analysis type models only
+\texttt{as\_expected} and \texttt{unexpected}, so an \texttt{unverified} value
+decodes to nil and is then rejected by the same gate. The observable result is
+the same (\texttt{blocked}, retryable), but it arrives through different code,
+and only one of the two paths can distinguish ``the model declined to judge''
+from ``the model emitted something unrecognised''.
+
+\subsection{Conditional local continuation}
+\label{sec:fastpath}
+
+\begin{figure}[!t]
+\centering
+\curofig{fig/turn-decision.pdf}{Per-turn decision among local, text-only and
+vision reasoning.}
+\caption{What one guidance turn does. A verified transition plus a
+continuation that re-resolves against the fresh snapshot publishes guidance
+locally with no network call; a snapshot with semantic content takes the
+text-only plan request; an inadequate tree or an explicit
+\texttt{needs\_vision} takes one fresh full-resolution screenshot. Branch
+costs are those of Tables~\ref{tab:beforeafter} and~\ref{tab:api}.}
+\label{fig:decision}
+\end{figure}
+
+The dominant latency cost in the original design was that every turn required
+a model call, including turns whose next step was already obvious. The
+response schema was therefore extended --- following the standard advice to
+reduce round trips and parallelise independent work
+\cite{openai2024latency}, which does not and cannot guarantee any particular
+model response latency --- to allow up to three
+\emph{conditional continuations} for the human --- each naming the exact
+future role, name, window title and sanitised URL of a unique enabled target,
+plus its own instruction, interaction type and observable expected effect. No
+additional speculative request is sent; the continuations share the initial
+request. Fig.~\ref{fig:decision} summarises the resulting per-turn branch
+between local, text-only and vision reasoning.
+
+A continuation is not a queued action. It is a prediction that must be
+re-bound to freshly observed Accessibility data before it can be shown, and
+the binding conditions are deliberately a long conjunction
+(Table~\ref{tab:fastpath}). Stale identifiers and stale coordinates are never
+replayed: resolution happens against the element list of the snapshot taken
+after the transition, and an identifier that no longer resolves uniquely
+invalidates the continuation. Cached steps may never declare the task
+complete; completion and uncertainty always require fresh reasoning.
+
+\begin{table}[!t]
+\caption{Conditions required to publish guidance locally. All must hold}
+\label{tab:fastpath}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.05\columnwidth}|p{0.76\columnwidth}|}
+\hline
+ & \textbf{Condition}\\
+\hline
+1 & The preceding transition was verified, and the previous expected element
+was \emph{not} already present before the action.\\
+\hline
+2 & The local role/name predicate for the expected result evaluates to
+\texttt{true}.\\
+\hline
+3 & Same goal string, same process identifier, same application name as when
+the plan was installed.\\
+\hline
+4 & Window title matches the continuation exactly; URL matches exactly when
+given, else same host as at install.\\
+\hline
+5 & Snapshot is Accessibility-backed, not truncated, and not busy.\\
+\hline
+6 & Exactly one enabled element matches the continuation's role and name
+pair.\\
+\hline
+7 & Resolved geometry is non-degenerate and fully inside the display bounds.\\
+\hline
+8 & Plan confidence at install was $\geq 0.85$ and state was
+\texttt{needs\_action}.\\
+\hline
+9 & Cache age $< 120$\,s, and the interaction is \texttt{click} or
+\texttt{type}.\\
+\hline
+\end{tabular}
+\end{table}
+
+When a planned transition is expected, the stabilisation wait may also be
+shortened: instead of the generic 800\,ms quiet period, two consecutive
+Accessibility reads that agree, taken at least 50\,ms apart, with the
+predicate newly satisfied and a continuation already resolving, are accepted
+as a stable transition. This shortcut is explicitly disabled for typing, for
+truncated trees, for ambiguous targets, for pre-existing evidence, and for
+busy screens; those paths retain the full quiet-time safeguard. The cache is
+cleared on application activation changes, on scope changes, on unexpected
+evidence, and on every terminal state.
+
+\subsection{Three identity tokens}
+
+Asynchronous work that can outlive its own relevance is the recurring
+correctness hazard in this loop, and the system uses three independent tokens
+rather than one, because they retire different things.
+
+The \emph{pause generation} is a UUID rotated whenever screen access becomes
+unavailable: a user pause, a screen lock, display or system sleep, or an
+inactive session. Rotating it cancels registered in-flight work and causes
+every access check to fail --- including checks made after a resume, so a
+capture that macOS had already started cannot have its result used once it
+finally returns. Captures carry the token locally; it is never transmitted.
+
+The \emph{observation lifetime} is a UUID held by the perception engine and
+replaced on every stop. It exists because a replacement task may legitimately
+observe an identical screen: without a lifetime distinct from the state
+itself, a late callback from the previous task would be indistinguishable from
+a fresh one.
+
+The \emph{cycle identifier} is held by the coordinator and replaced on every
+analysis, click-advance, and terminal transition. It retires individual
+captures, requests, mouse callbacks and delays \emph{within} one task
+identity, so a second click arriving during a request cannot queue a second
+analysis, while the task's own session identity and goal survive untouched.
+
+Ownership is retired before cancellation rather than after: a
+non-cooperative operation can still return, but by then it no longer holds
+permission to publish state. Separately, after each await boundary the engine
+re-reads the snapshot and requires that it, and the revision counter, are
+unchanged --- otherwise the result is discarded as stale and re-planned, up to
+two times, before the task reports a recoverable failure.
+
+\section{Enforced Invariants}
+\label{sec:invariants}
+
+Beyond the actuation sweep of Section~\ref{sec:sweep}, two further invariants
+are enforced structurally rather than by convention.
+
+\textit{No screen data while paused.} \texttt{PauseController} is consulted
+by the capture service before it captures --- so no code path, including
+diagnostics and the benchmark runner, can photograph the screen while paused
+--- by the coordinator before a request is prepared, and by both provider
+adapters before every send, including retries. Because the check sits at the
+boundary rather than at call sites, components added later inherit it. The
+documentation is careful about what this does not mean: pausing does not
+revoke the macOS grant, and the honest description is ``Curo is not looking'',
+not ``Curo cannot look''. Data already accepted by the network cannot be
+recalled, and cancelling the local request task is best-effort.
+
+\textit{Bounded local lifetime.} Images, encoded bodies and request payloads
+exist in memory for the duration of a request and its single permitted retry.
+Nothing derived from pixels is written to disk. Diagnostic response JSON is
+retained only in debug builds and only as an allowlisted, redacted structure
+rather than the model's prose. Logs carry geometry, timings, status codes and
+aggregate counts; goal text, target labels, completion messages, element names
+and arbitrary model interaction values are excluded even under a private
+annotation. There is no analytics facility.
+
+The project's privacy documentation also states its own verification
+boundary, which is unusual enough to be worth quoting in structure: tests
+prove policy for events that are delivered, not that macOS delivers every
+event; a granted permission preflight does not promise that capture will
+succeed; and screen-lock observation relies on an undocumented notification
+key and is therefore best-effort.
+
+\subsection{What the test suite verifies}
+
+The suite contains 415 tests (460 runs including parameterised cases) with
+zero failures or skips at the time of writing, distributed as shown in
+Table~\ref{tab:tests}. Its composition is informative: the largest single file
+tests privacy and security boundaries, and the next largest tests task
+lifecycle and request discipline. Coordinate and geometry logic is tested
+against hand-built display configurations --- Retina and non-Retina,
+fractional scales, negative origins, vertical and horizontal stacking --- so
+arrangements the development machine does not have are still covered.
+
+\begin{table}[!t]
+\caption{Test distribution by concern (415 tests total)}
+\label{tab:tests}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.52\columnwidth}|r|}
+\hline
+\textbf{Concern} & \textbf{Tests}\\
+\hline
+Privacy, security, request discipline, boundaries & 73\\
+\hline
+Task lifecycle, continuity, recovery, sessions & 90\\
+\hline
+Guidance geometry, drag, presentation, bubbles & 69\\
+\hline
+Hybrid perception, plan cache, latency workflow & 25\\
+\hline
+Interaction semantics and expected effects & 45\\
+\hline
+Coordinates, targets, display geometry & 38\\
+\hline
+Providers, schemas, reasoning effort & 47\\
+\hline
+Product experience, onboarding, branding, orb & 41\\
+\hline
+\end{tabular}
+\end{table}
+
+What the suite does \emph{not} do bears repeating, because the number is
+large enough to be mistaken for validation. Operating-system boundaries use
+test doubles: they do not grant TCC permissions, do not simulate a real
+Accessibility tree, and do not emulate a browser. Transport is intercepted
+through \texttt{URLProtocol}, so no live provider is contacted. These are
+deterministic boundary checks on policy and geometry. No live end-to-end
+success is claimed by any of them.
+
+\section{Measurement}
+\label{sec:measurement}
+
+\subsection{Methodology and exclusions}
+
+Measurements were taken on 23 September 2026 on a single MacBook Air
+\textit{[VERIFY: exact model and chip]} under macOS~27 and an Xcode~27 beta
+toolchain, in a Debug test host. Four categories of measurement are reported,
+and they are not interchangeable.
+
+The synthetic workflow measurement replays a four-stage fixture portal
+through the production \texttt{PerceptionEngine}. Accessibility input, the
+visual stream, and the planner are test doubles; the planner returns
+instantly. The waits, state verification, plan selection, cancellation
+boundaries and semantic target resolution are production code. Human time,
+browser load time, real Accessibility IPC and network latency are
+\textbf{excluded}. What this measures is the cost of the system's own
+orchestration, and nothing more.
+
+The remaining three are narrower. The payload microbenchmark measures real
+in-memory PNG encoding, base64 conversion and JSON serialisation over 20
+repetitions on a synthetic tiled $2560\times1600$ image. The API samples are
+real requests to the configured provider carrying the fixture's UI description
+and no personal screen content. The live trial is a real run of the installed,
+signed application against a third-party application, with the user
+performing every action.
+
+\subsection{Synthetic workflow: before and after}
+
+\begin{table}[!t]
+\caption{Four guidance turns through the production engine with an instant
+injected planner. Local orchestration only}
+\label{tab:beforeafter}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.44\columnwidth}|r|r|}
+\hline
+\textbf{Measured quantity} & \textbf{Before} & \textbf{After}\\
+\hline
+Four turns, total local time & 5{,}039\,ms & 959\,ms\\
+\hline
+First guidance & 829\,ms & 802\,ms\\
+\hline
+Follow-up mean & 1{,}403\,ms & 52.4\,ms\\
+\hline
+Follow-up p50 & 1{,}403\,ms & 52.3\,ms\\
+\hline
+Follow-up p95 (nearest rank) & 1{,}404\,ms & 53.0\,ms\\
+\hline
+Planner invocations & 4 & 1\\
+\hline
+Screenshots & 0 & 0\\
+\hline
+Accessibility snapshot reads & 9 & 11\\
+\hline
+Retries & 0 & 0\\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\footnotesize
+\begin{tabular}{@{}l r@{\hspace{4pt}}l@{}}
+\multicolumn{3}{@{}l}{\textbf{Before} (4 planner calls)}\\[1pt]
+Turn 1 & 829 & \rule{88.6pt}{5pt}\\
+Turn 2 & 1404 & \rule{150.0pt}{5pt}\\
+Turn 3 & 1403 & \rule{149.9pt}{5pt}\\
+Turn 4 & 1403 & \rule{150.0pt}{5pt}\\[4pt]
+\multicolumn{3}{@{}l}{\textbf{After} (1 planner call, 3 local continuations)}\\[1pt]
+Turn 1 & 802 & \rule{85.7pt}{5pt}\\
+Turn 2 & 53 & \rule{5.7pt}{5pt}\\
+Turn 3 & 52 & \rule{5.6pt}{5pt}\\
+Turn 4 & 52 & \rule{5.6pt}{5pt}\\
+\end{tabular}
+\caption{Per-turn local orchestration time, in milliseconds, for the same
+synthetic four-stage fixture before and after the optimisation. Bars are
+linear and share a scale. The first turn is unchanged because it always
+requires a planner call; the reduction is entirely in follow-up turns, and
+only because the fixture supplied three usable continuations. With an instant
+planner these figures contain no model latency at all.}
+\label{fig:turns}
+\end{figure}
+
+Table~\ref{tab:beforeafter} and Fig.~\ref{fig:turns} report the result. The
+first guidance turn is essentially unchanged, as it must be: it always
+requires a planner call. The reduction is concentrated in follow-up turns,
+from ${\approx}1.40$\,s to ${\approx}52$\,ms, and it comes from two changes
+acting together --- replacing the generic quiet requirement and its duplicated
+timer scheduling with event-driven waits and the two-consistent-reads
+shortcut, and replacing three planner calls with locally resolved
+continuations.
+
+Four qualifications apply, and all four are load-bearing. Only three
+follow-ups exist, so the reported percentiles are descriptive statistics over
+$n=3$ and not a production latency distribution. Accessibility reads
+\emph{increased} from 9 to 11, deliberately, because the fast path confirms
+fresh geometry with an extra read before publishing. The fixture supplies
+three valid continuations by construction; real planner call counts depend on
+how many usable continuations the model returns and whether reality matches
+them. And the elapsed time contains no model latency, so the ratio
+$5039/959 \approx 5.3\times$ describes orchestration overhead removed, not
+user-visible speedup.
+
+\subsection{Payload microbenchmarks}
+
+Over 20 repetitions on a synthetic $2560\times1600$ image, PNG encoding plus
+base64 conversion measured 17.54\,ms mean, 17.51\,ms p50, 18.42\,ms p95.
+Semantic request JSON serialisation measured 0.057\,ms mean. Plan fixture
+construction, serialisation and decoding together averaged 0.033\,ms; that
+last figure is not an isolated measurement of decoding a network response.
+Against multi-second model latency, local encoding and serialisation are not
+where the time goes.
+
+\subsection{Live API samples}
+
+\begin{table}[!t]
+\caption{Three real Responses API requests carrying the synthetic fixture's UI
+description and no personal screen content. Low reasoning effort,
+\texttt{store: false}, configured provider and model. \emph{Single} is the
+original single-step contract; \emph{Plan} is the plan-ahead contract
+permitting three continuations; \emph{Repeat} is a second identical
+plan-ahead request. ``---'' marks a value the probe did not record}
+\label{tab:api}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.30\columnwidth}|r|r|r|}
+\hline
+ & \textbf{Single} & \textbf{Plan} & \textbf{Repeat}\\
+\hline
+End-to-end (ms) & 2{,}714 & 3{,}088 & 12{,}263\\
+\hline
+Server processing (ms) & 1{,}837 & 2{,}411 & 11{,}474\\
+\hline
+Request bytes & 3{,}404 & 4{,}729 & 4{,}729\\
+\hline
+Input tokens & 599 & 824 & 824\\
+\hline
+Output tokens & 91 & 108 & 243\\
+\hline
+Reasoning tokens & 0 & 0 & 84\\
+\hline
+Continuations returned & n/a & \multicolumn{1}{c|}{---} & 1\\
+\hline
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:api} reports three single requests, and they complicate the
+story that Table~\ref{tab:beforeafter} tells. Moving to the plan-ahead
+contract grew the serialised request from 3{,}404 to 4{,}729 bytes
+($+39\%$) and input tokens from 599 to 824, despite the payload compaction
+that removed pixel geometry and action lists from the semantic prompt: schema
+overhead for three continuations more than offset the savings, and for the
+one-element request measured here the net effect was a larger request. First
+response latency rose from 2{,}714 to 3{,}088\,ms.
+
+The repeat of the identical plan-ahead request took 12{,}263\,ms, spent 84
+reasoning tokens, and returned \emph{one} usable continuation rather than
+three. This is a single observation and no distribution should be inferred
+from it, but it is the only evidence available on the question that determines
+whether the fast path pays for itself, and it points the wrong way. Server
+processing time is also not a measurement of inference alone: queuing, token
+generation and transport cannot be separated by these observations.
+
+\subsection{Sensitivity of the fast path}
+
+The following is analysis, not measurement. Let $k \in \{0,1,2,3\}$ be the
+number of continuations a planner response supplies that are both usable and
+borne out by reality. Over a four-turn task, the number of planner calls is
+$4 - k$, and the saving relative to the single-step contract is approximately
+$k \cdot (L - \ell) - \Delta$, where $L$ is model turn latency, $\ell \approx
+52$\,ms is local turn cost, and $\Delta$ is the added first-turn latency from
+the larger plan-ahead request. The synthetic measurement is the $k=3$ case
+with $L$ set to zero, which maximises the apparent ratio while removing the
+term that dominates real cost. Substituting the measured values --- $L$
+between 2.4 and 11.5\,s, $\Delta \approx 374$\,ms from
+Table~\ref{tab:api} --- the mechanism is strongly favourable at $k=3$,
+favourable at $k=1$, and a net loss at $k=0$. The single repeat observation
+yielded $k=1$ before any of the gating conditions in
+Table~\ref{tab:fastpath} were even applied.
+
+\subsection{A failed live trial}
+\label{sec:livetrial}
+
+\begin{table}[!t]
+\caption{Live trial against a real third-party application, 23 September 2026.
+Outcome: failed and incomplete}
+\label{tab:live}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.56\columnwidth}|r|}
+\hline
+\textbf{Measurement} & \textbf{Result}\\
+\hline
+Submission to first guidance & 22.43\,s\\
+\hline
+First vision response duration & 21.39\,s\\
+\hline
+Subsequent vision durations (incl.\ timeout retry) & 64.23\,s; 59.65\,s\\
+\hline
+First ScreenCaptureKit capture & 81\,ms\\
+\hline
+PNG encoding, mean of 3 frames & 46.58\,ms\\
+\hline
+Accessibility read, mean / p95 ($n=15$) & 22.82 / 115.49\,ms\\
+\hline
+Verification, mean / p95 ($n=9$) & 13.17 / 33.16\,ms\\
+\hline
+Stabilisation, mean / p95 ($n=6$) & 776.83 / 1724.43\,ms\\
+\hline
+Observed HTTP attempts & 8\\
+\hline
+Screenshots captured & 3\\
+\hline
+Retry counter (network $+$ stale state) & 4\\
+\hline
+Guidance steps presented & 1\\
+\hline
+Successful user clicks & 0\\
+\hline
+Submission to blocked state & 167.28\,s\\
+\hline
+\end{tabular}
+\end{table}
+
+One end-to-end trial was run against a real desktop media application, with
+the user authorising the test and performing actions themselves. It failed.
+No goal state was reached. Table~\ref{tab:live} reports what was measured.
+
+The sequence is more informative than the totals. A first submission was
+dismissed after about 0.56\,s, before any model call, for a cause that was
+not established. The second submission reached its first guidance after
+22.43\,s, of which 21.39\,s was the vision response --- roughly four times the
+upper end of the 2.5--5.5\,s range the request-timeout constant in the source
+was calibrated against. Click observation then stopped about 95\,ms after
+starting, reporting zero clicks, and the state advanced to re-analysis without
+a user click: a non-click observer event triggered progression, and the
+instrumentation does not record which notification or source it was. Two
+network timeouts followed, each retried once, producing vision durations of
+64.23\,s and 59.65\,s. The task entered a blocked state after 167.28\,s
+having presented one guidance step.
+
+The accepted first plan logged \texttt{semantic false}: it used the vision
+fallback. The application's Accessibility hierarchy exposed nested groups and
+window controls with little useful content, so the snapshot lacked semantic
+content and no semantic plan was produced. Because the plan cache is installed
+only from a semantic plan, the conditional fast path was structurally
+unavailable for this entire run --- not rejected by one of the nine conditions
+in Table~\ref{tab:fastpath}, but never reached. The 52\,ms continuation
+figure describes nothing about this trial.
+
+A separate observation concerns the test harness rather than Curo: an
+attempted coordinate click issued by the operator's tooling was refused by
+macOS with \texttt{osascript is not allowed assistive access (-25211)}. The
+click was not performed, and it must not be counted as an application state
+transition. Curo itself performed no clicks, as it cannot.
+
+\section{Discussion}
+
+\subsection{The fast path is gated on Accessibility quality}
+
+The clearest result of the measurement exercise is a mismatch between where
+the optimisation helps and where the system is used. The fast path requires an
+Accessibility-backed, non-truncated, non-busy snapshot with a uniquely
+identifiable target. Those conditions held by construction in the fixture and
+did not hold at all in the one real application tested. The optimisation is
+therefore best understood as conditional on application Accessibility
+quality, which varies enormously and is outside the system's control --- a
+limitation the GUI-automation literature has documented for structural
+locators generally \cite{leotta2014visual,chen2020object}.
+
+This suggests the more valuable next engineering step is not further reduction
+of local orchestration cost, which is already two orders of magnitude below
+model latency, but improving the proportion of real screens for which a
+semantic plan is possible at all.
+
+\subsection{Plan-ahead is a bet, not a saving}
+
+The plan-ahead contract raises first-turn cost deterministically --- a larger
+request, more input tokens, measurably higher first-response latency --- in
+exchange for a probabilistic reduction in subsequent calls. The single repeat
+observation returned one continuation where the schema allowed three, and the
+final prompt wording that more strongly encourages enumerating known next
+steps postdates those measurements, so even the $k$ distribution that the
+mechanism's value depends on is not yet characterised. Reporting the
+synthetic $k=3$ figure without this qualification would substantially
+overstate the mechanism.
+
+\subsection{Measuring an orchestrator with an instant planner}
+
+Replacing the planner with an instant double is a legitimate way to isolate
+orchestration cost, and the resulting numbers do answer a real question: how
+much of the previous follow-up latency was the system's own waiting and
+scheduling rather than the model's thinking. The answer, ${\approx}1.35$\,s of
+${\approx}1.40$\,s, is a genuine finding about duplicated timer entry and a
+blanket quiet-time requirement. But the same substitution makes the headline
+ratio uninterpretable as user experience, and the two readings must not be
+conflated. Against model latencies of 2.4--11.5\,s observed in the API samples
+and 21.4--64.2\,s observed in the live trial, orchestration is not the
+binding constraint on what the user feels.
+
+\subsection{Documentation drift as a correctness hazard}
+
+One internal inconsistency found while preparing this paper is worth
+reporting as a maintenance observation. The documentation comment on the
+analysis type states that the previous-outcome field is recorded for
+diagnostics and that nothing branches on it --- which was true before the
+hybrid work, and is no longer: the field now gates whether a turn may proceed
+at all, and a model claim of success that contradicts the local predicate is
+rejected on its basis. In a system whose safety argument rests on refusing to
+advance without evidence, a stale comment asserting that the evidence field is
+inert is the kind of drift that misleads a future reader into removing a
+check. The invariant tests cover actuation and privacy; they do not cover
+agreement between documentation and control flow.
+
+\section{Threats to Validity and Limitations}
+
+\textit{Construct validity.} The synthetic workflow measurement does not
+measure user-perceived latency and should not be read as doing so. The
+percentile figures over $n=3$ follow-ups are descriptive only. Server
+processing time reported by a response header is not inference time. The
+``stabilisation'' stage overlaps other stages in the telemetry and stages must
+not be summed.
+
+\textit{Internal validity.} Operating-system boundaries in the test suite are
+test doubles; the tests verify policy for delivered events, not delivery.
+Permission injection tests the gate rather than a simulated TCC database. The
+live trial's unsolicited observer trigger was not identified, so one
+behavioural anomaly in the recorded sequence has no established cause.
+
+\textit{External validity.} One machine, one macOS version (a pre-release
+toolchain), one configured model, one live application, one trial. No claim
+generalises to other applications, other models, other hardware, or other
+users. The ten-case benchmark harness exists but has no recorded verdicts, so
+no provider or model comparison is reported.
+
+\textit{Absent evaluation.} There is no task-success rate, no localisation
+accuracy figure, no study with participants, and therefore no evidence
+whatsoever that Curo helps anyone accomplish anything. The accessibility
+motivation in Section~\ref{sec:nonact} is a design rationale, not a validated
+benefit.
+
+\textit{Known functional limits.} Accessibility traversal runs synchronously
+on the main actor, so a hung call can briefly block it up to the messaging
+timeout. Quiet time is evidence of stability, not proof that a page has
+finished future asynchronous work; continuous animation can cause a safe
+timeout, and small visual changes may evade the low-resolution detector.
+Download completion cannot be confirmed independently, so the system guides
+the user to inspect their own Downloads rather than assert a file exists.
+Finally, a distributed macOS application cannot keep an API key secret from a
+determined user, so the current credential arrangement suits local development
+only; the provider abstraction is the designated insertion point for a
+server-side proxy.
+
+\section{Related Work}
+
+\textit{Agents that operate interfaces.} Most closely related work actuates.
+Mind2Web \cite{deng2023mind2web} and WebArena \cite{zhou2024webarena}
+established benchmarks for agents that navigate and submit; SeeAct
+\cite{zheng2024seeact} showed multimodal models are capable web agents when
+grounding is supplied separately from planning. OSWorld
+\cite{xie2024osworld} extends evaluation to whole desktop environments and
+reports the substantial gap between planning ability and reliable execution.
+UFO \cite{zhang2024ufo} targets Windows applications using UI Automation
+structure together with vision --- an input combination close to the one
+described here, but in service of performing actions. CogAgent
+\cite{hong2024cogagent} and SeeClick \cite{cheng2024seeclick} address GUI
+grounding directly, Set-of-Mark prompting \cite{yang2023som} improves
+localisation by annotating candidate regions, Android in the Wild
+\cite{rawles2023aitw} supplies large-scale device-control data, and commercial
+computer-use models \cite{anthropic2024cu} ship the capability. Curo differs
+on a single axis: it consumes the same perception and planning machinery and
+terminates at a drawing instead of an event. The consequences of that
+termination --- observational verification, exposed latency, and the absence of
+agent-caused state --- are what this paper reports.
+
+\textit{Structural versus pixel perception.} The trade-off between
+structure-based and image-based element location is well studied in GUI test
+automation, where structural locators are precise but brittle and
+application-dependent \cite{leotta2014visual}, and learned visual detection
+offers complementary coverage \cite{chen2020object}. Curo's hybrid
+arrangement, with structure primary and vision as fallback, follows that
+literature's conclusion; the live trial in Section~\ref{sec:livetrial} is a
+concrete instance of the brittleness it describes. Waiting for an interface to
+settle is likewise a known source of flakiness in GUI testing
+\cite{luo2014flaky,memon2013guitar}, and the evidence discipline in
+Section~\ref{sec:verification} is a direct response to it.
+
+\textit{Guidance-style interaction.} Showing a user where to act, rather than
+acting, has precedent well before language models. Stencils-based tutorials
+\cite{kelleher2005stencils} highlight the interface to teach a procedure, and
+the active-user paradox \cite{carroll1987paradox} explains why in-context
+pointing outperforms documentation people will not read. Direct manipulation
+\cite{shneiderman1983direct} frames why removing the user's hand is a cost and
+not only a convenience, while mixed-initiative principles
+\cite{horvitz1999mixed} and human--AI interaction guidelines
+\cite{amershi2019guidelines} supply the vocabulary for keeping them in
+control.
+
+\textit{Untrusted interface content.} Every window title, control label and
+URL Curo sends is attacker-influenceable text arriving in a prompt, which is
+indirect prompt injection \cite{greshake2023injection,liu2023promptinj}.
+Mitigations are structural rather than detective: interface text is serialised
+as JSON data rather than interpolated into instructions, the instruction block
+states that titles, URLs, element names and history are untrusted data, the
+planner may reference only identifiers present in the supplied snapshot, and
+resolution rejects unknown ones. Because the system cannot act, a successful
+injection can at worst mislead the user's own next action --- a materially
+smaller consequence than for an actuating agent, though not negligible, and no
+evaluation of injection resistance has been performed.
+
+\textit{Latency thresholds.} The pressure described in
+Section~\ref{sec:nonact} is the classical one: responses within about a second
+preserve the user's flow of thought, and beyond roughly ten seconds attention
+is lost \cite{miller1968response,nielsen1993usability,card1991information}.
+The 22.43\,s first-guidance latency of the live trial sits well past that
+boundary --- the plainest available statement of how far this system is from
+its own interaction requirement.
+
+\section{Conclusion}
+
+Curo is a desktop guidance system built on the premise that a language model
+should be allowed to read a user's screen and tell them what to do, and not to
+do it for them. Treating that as a hard constraint produces specific
+engineering: a hybrid perception stack in which structure is primary and
+pixels are a fallback, an evidence discipline that distinguishes a settled
+screen from a successful action and refuses to advance without the latter,
+three independent identity tokens so that work which outlives its relevance
+cannot publish state, and invariants enforced by a static sweep of the
+application's own sources rather than by convention.
+
+The measurement picture is partial and should be read as such. Removing
+duplicated waiting and three of four planner calls cut the local
+orchestration cost of a four-turn synthetic workflow from 5{,}039\,ms to
+959\,ms, which is a real finding about the system's own overhead and says
+nothing about what a user experiences. The one real trial failed, took 22.43\,s
+to produce its single guidance step, and never reached the fast path at all
+because the target application's Accessibility tree was inadequate. That
+result, rather than the synthetic ratio, is the honest current state of the
+system: the architecture holds, the invariants are enforced, and the behaviour
+on real applications is unproven. The next work indicated is not further local
+optimisation --- local cost is already two orders of magnitude below model
+latency --- but raising the fraction of real screens for which a semantic plan
+is possible, characterising how often usable continuations are actually
+returned, and recording graded outcomes on the benchmark suite that already
+exists.
+
+\section*{Availability}
+
+The implementation, the three engineering documents cited for measurements,
+the recorded measurement JSON, and the synthetic browser fixture are in the
+project repository. \textit{[VERIFY: public URL or statement that the
+repository is private.]}
+
+\ifusebibtex
+\bibliographystyle{IEEEtran}
+\bibliography{curo}
+\else
+\begin{thebibliography}{00}
+
+\bibitem{deng2023mind2web}
+X. Deng, Y. Gu, B. Zheng, S. Chen, S. Stevens, B. Wang, H. Sun, and Y. Su,
+``Mind2Web: Towards a generalist agent for the web,'' in \emph{Advances in
+Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem{zhou2024webarena}
+S. Zhou, F. F. Xu, H. Zhu, X. Zhou, R. Lo, A. Sridhar, X. Cheng, T. Ou,
+Y. Bisk, D. Fried, U. Alon, and G. Neubig, ``WebArena: A realistic web
+environment for building autonomous agents,'' in \emph{Proc. Int. Conf. on
+Learning Representations (ICLR)}, 2024.
+
+\bibitem{zheng2024seeact}
+B. Zheng, B. Gou, J. Kil, H. Sun, and Y. Su, ``GPT-4V(ision) is a generalist
+web agent, if grounded,'' in \emph{Proc. Int. Conf. on Machine Learning
+(ICML)}, 2024.
+
+\bibitem{xie2024osworld}
+T. Xie, D. Zhang, J. Chen, X. Li, S. Zhao, R. Cao, T. J. Hua, Z. Cheng,
+D. Shin, F. Lei, Y. Liu, Y. Xu, S. Zhou, S. Savarese, C. Xiong, V. Zhong, and
+T. Yu, ``OSWorld: Benchmarking multimodal agents for open-ended tasks in real
+computer environments,'' in \emph{Advances in Neural Information Processing
+Systems (NeurIPS)}, 2024.
+
+\bibitem{zhang2024ufo}
+C. Zhang, L. Li, S. He, X. Zhang, B. Qiao, S. Qin, M. Ma, Y. Kang, Q. Lin,
+S. Rajmohan, D. Zhang, and Q. Zhang, ``UFO: A UI-focused agent for Windows OS
+interaction,'' arXiv preprint arXiv:2402.07939, 2024.
+
+\bibitem{rawles2023aitw}
+C. Rawles, A. Li, D. Rodriguez, O. Riva, and T. Lillicrap, ``Android in the
+Wild: A large-scale dataset for Android device control,'' in \emph{Advances in
+Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem{anthropic2024cu}
+Anthropic, ``Developing a computer use model,'' 2024. [Online]. Available:
+\url{https://www.anthropic.com/news/developing-computer-use}
+
+\bibitem{hong2024cogagent}
+W. Hong, W. Wang, Q. Lv, J. Xu, W. Yu, J. Ji, Y. Wang, Z. Wang, Y. Dong,
+M. Ding, and J. Tang, ``CogAgent: A visual language model for GUI agents,'' in
+\emph{Proc. IEEE/CVF Conf. on Computer Vision and Pattern Recognition
+(CVPR)}, 2024.
+
+\bibitem{cheng2024seeclick}
+K. Cheng, Q. Sun, Y. Chu, F. Xu, Y. Li, J. Zhang, and Z. Wu, ``SeeClick:
+Harnessing GUI grounding for advanced visual GUI agents,'' in \emph{Proc.
+Annual Meeting of the Association for Computational Linguistics (ACL)}, 2024.
+
+\bibitem{yang2023som}
+J. Yang, H. Zhang, F. Li, X. Zou, C. Li, and J. Gao, ``Set-of-Mark prompting
+unleashes extraordinary visual grounding in GPT-4V,'' arXiv preprint
+arXiv:2310.11441, 2023.
+
+\bibitem{leotta2014visual}
+M. Leotta, D. Clerissi, F. Ricca, and P. Tonella, ``Visual vs.\ DOM-based web
+locators: An empirical study,'' in \emph{Proc. Int. Conf. on Web Engineering
+(ICWE)}, 2014.
+
+\bibitem{chen2020object}
+J. Chen, M. Xie, Z. Xing, C. Chen, X. Xu, L. Zhu, and G. Li, ``Object
+detection for graphical user interface: Old fashioned or deep learning or a
+combination?'' in \emph{Proc. ACM Joint European Software Engineering Conf.
+and Symp. on the Foundations of Software Engineering (ESEC/FSE)}, 2020.
+
+\bibitem{luo2014flaky}
+Q. Luo, F. Hariri, L. Eloussi, and D. Marinov, ``An empirical analysis of
+flaky tests,'' in \emph{Proc. ACM SIGSOFT Int. Symp. on Foundations of
+Software Engineering (FSE)}, 2014.
+
+\bibitem{memon2013guitar}
+B. N. Nguyen, B. Robbins, I. Banerjee, and A. Memon, ``GUITAR: An innovative
+tool for automated testing of GUI-driven software,'' \emph{Automated Software
+Engineering}, vol.~21, no.~1, pp.~65--105, 2014.
+
+\bibitem{kelleher2005stencils}
+C. Kelleher and R. Pausch, ``Stencils-based tutorials: Design and evaluation,''
+in \emph{Proc. ACM Conf. on Human Factors in Computing Systems (CHI)}, 2005.
+
+\bibitem{carroll1987paradox}
+J. M. Carroll and M. B. Rosson, ``Paradox of the active user,'' in
+\emph{Interfacing Thought: Cognitive Aspects of Human-Computer Interaction},
+J. M. Carroll, Ed. Cambridge, MA, USA: MIT Press, 1987, pp.~80--111.
+
+\bibitem{shneiderman1983direct}
+B. Shneiderman, ``Direct manipulation: A step beyond programming languages,''
+\emph{IEEE Computer}, vol.~16, no.~8, pp.~57--69, 1983.
+
+\bibitem{horvitz1999mixed}
+E. Horvitz, ``Principles of mixed-initiative user interfaces,'' in \emph{Proc.
+ACM Conf. on Human Factors in Computing Systems (CHI)}, 1999, pp.~159--166.
+
+\bibitem{amershi2019guidelines}
+S. Amershi, D. Weld, M. Vorvoreanu, A. Fourney, B. Nushi, P. Collisson,
+J. Suh, S. Iqbal, P. N. Bennett, K. Inkpen, J. Teevan, R. Kikin-Gil, and
+E. Horvitz, ``Guidelines for human-AI interaction,'' in \emph{Proc. ACM Conf.
+on Human Factors in Computing Systems (CHI)}, 2019.
+
+\bibitem{greshake2023injection}
+K. Greshake, S. Abdelnabi, S. Mishra, C. Endres, T. Holz, and M. Fritz, ``Not
+what you've signed up for: Compromising real-world LLM-integrated
+applications with indirect prompt injection,'' in \emph{Proc. ACM Workshop on
+Artificial Intelligence and Security (AISec)}, 2023.
+
+\bibitem{liu2023promptinj}
+Y. Liu, G. Deng, Y. Li, K. Wang, Z. Wang, X. Wang, T. Zhang, Y. Liu, H. Wang,
+Y. Zheng, and Y. Liu, ``Prompt injection attack against LLM-integrated
+applications,'' arXiv preprint arXiv:2306.05499, 2023.
+
+\bibitem{miller1968response}
+R. B. Miller, ``Response time in man-computer conversational transactions,'' in
+\emph{Proc. AFIPS Fall Joint Computer Conference}, 1968, pp.~267--277.
+
+\bibitem{nielsen1993usability}
+J. Nielsen, \emph{Usability Engineering}. San Francisco, CA, USA: Morgan
+Kaufmann, 1993.
+
+\bibitem{card1991information}
+S. K. Card, G. G. Robertson, and J. D. Mackinlay, ``The information
+visualizer, an information workspace,'' in \emph{Proc. ACM Conf. on Human
+Factors in Computing Systems (CHI)}, 1991, pp.~181--186.
+
+\bibitem{apple2024sck}
+Apple Inc., ``Capturing screen content in macOS,'' ScreenCaptureKit
+documentation. [Online]. Available:
+\url{https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos}
+
+\bibitem{apple2024axobserver}
+Apple Inc., ``AXObserverAddNotification,'' Application Services
+documentation. [Online]. Available:
+\url{https://developer.apple.com/documentation/applicationservices/1462089-axobserveraddnotification}
+
+\bibitem{openai2024structured}
+OpenAI, ``Structured outputs,'' API documentation. [Online]. Available:
+\url{https://developers.openai.com/api/docs/guides/structured-outputs}
+
+\bibitem{openai2024yourdata}
+OpenAI, ``Your data,'' API documentation. [Online]. Available:
+\url{https://developers.openai.com/api/docs/guides/your-data}
+
+\bibitem{openai2024latency}
+OpenAI, ``Latency optimization,'' API documentation. [Online]. Available:
+\url{https://developers.openai.com/api/docs/guides/latency-optimization}
+
+\end{thebibliography}
+\fi
+
+\end{document}

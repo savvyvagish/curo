@@ -25,8 +25,11 @@ final class ScreenCaptureService {
     /// photograph the screen while the user has paused Curo. A refusal that
     /// depends on every caller remembering to ask is not a guarantee.
     private let pause: PauseController
+    private let requestPermission: () -> ScreenRecordingPermission.Status
 
-    init(displayManager: DisplayManager, pause: PauseController = PauseController()) {
+    init(displayManager: DisplayManager, pause: PauseController = PauseController(),
+         requestPermission: @escaping () -> ScreenRecordingPermission.Status = { ScreenRecordingPermission.requestIfNeeded() }) {
+        self.requestPermission = requestPermission
         self.displayManager = displayManager
         self.pause = pause
     }
@@ -49,6 +52,24 @@ final class ScreenCaptureService {
         return windows.filter { identifierOf($0) == bundleIdentifier }
     }
 
+    /// Both ScreenCaptureKit operations can fail. Only its documented denial
+    /// (domain AND code) proves missing permission; runtime errors do not.
+    static func classifyCaptureError(_ error: any Error) -> any Error {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+            return CancellationError()
+        }
+        let failure = error as NSError
+        if failure.domain == SCStreamError.errorDomain {
+            if failure.code == SCStreamError.userDeclined.rawValue {
+                return ScreenCaptureError.permissionDenied
+            }
+            if failure.code == SCStreamError.userStopped.rawValue {
+                return CancellationError()
+            }
+        }
+        return ScreenCaptureError.captureFailed(underlying: error.localizedDescription)
+    }
+
     // MARK: - Capture
 
     /// Captures the display the pointer is currently on.
@@ -68,11 +89,15 @@ final class ScreenCaptureService {
             throw ScreenCaptureError.paused
         }
 
-        guard ScreenRecordingPermission.requestIfNeeded() == .authorized else {
+        let generation = pause.generation
+        try pause.checkAccess(generation: generation)
+
+        guard requestPermission() == .authorized else {
             Log.screen.error("Capture refused: Screen Recording permission not granted")
             throw ScreenCaptureError.permissionDenied
         }
 
+        try pause.checkAccess(generation: generation)
         let started = Date()
         Log.screen.info("Capture requested for display \(display.id, privacy: .public)")
 
@@ -86,14 +111,10 @@ final class ScreenCaptureService {
                 onScreenWindowsOnly: false
             )
         } catch {
-            // SCStreamError.userDeclined is how ScreenCaptureKit reports a
-            // permission problem; anything else is a genuine failure.
-            if (error as NSError).code == SCStreamError.userDeclined.rawValue {
-                throw ScreenCaptureError.permissionDenied
-            }
-            throw ScreenCaptureError.captureFailed(underlying: error.localizedDescription)
+            throw Self.classifyCaptureError(error)
         }
 
+        try pause.checkAccess(generation: generation)
         guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayUnavailable(display.id)
         }
@@ -139,11 +160,12 @@ final class ScreenCaptureService {
                 configuration: configuration
             )
         } catch {
-            Log.screen.error("Capture failed: \(error.localizedDescription, privacy: .public)")
-            throw ScreenCaptureError.captureFailed(underlying: error.localizedDescription)
+            Log.screen.error("Capture failed")
+            throw Self.classifyCaptureError(error)
         }
 
-        let captured = CapturedScreen(image: image, display: display, capturedAt: Date())
+        try pause.checkAccess(generation: generation)
+        let captured = CapturedScreen(image: image, display: display, capturedAt: Date(), privacyGeneration: generation)
         let duration = Date().timeIntervalSince(started)
 
         Log.screen.info(
